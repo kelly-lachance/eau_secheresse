@@ -19,3 +19,38 @@ models:
               arguments:
                 to: ref('dim_stations')
                 field: code_bss
+
+  - name: fct_ecart_normale
+    data_tests: 
+      - unique:
+          column_name: "code_bss || '|' || CAST(date_mesure AS VARCHAR)"
+    columns:
+      - name: code_bss
+        data_tests: 
+          - not_null
+      - name: ecart_m
+        data_tests: 
+          - not_null
+  
+  - name: etat_actuel_nappes
+    columns:
+      - name: code_bss
+        data_tests: 
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_stations')
+                field: code_bss
+      - name: ecart_m
+        data_tests: 
+          - not_null
+      - name: status_donnee
+        data_tests:
+        - accepted_values:
+            arguments:
+              values: ['a jour', 'muette']
+
+
+
+
