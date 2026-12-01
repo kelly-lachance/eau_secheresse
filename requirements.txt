@@ -3,9 +3,11 @@ annotated-types==0.8.0
 attrs==26.1.0
 babel==2.19.0
 certifi==2026.10.23
+cffi==2.1.1
 charset-normalizer==3.5.2
 click==8.5.1
 colorama==0.4.6
+cryptography==50.0.2
 daff==1.4.2
 dbt-adapters==1.24.6
 dbt-common==1.39.0
@@ -14,6 +16,7 @@ dbt-core-experimental-parser==2.0.11
 dbt-duckdb==1.11.1
 dbt-extractor==0.6.0
 dbt-protos==1.0.615
+dbt-snowflake==1.12.5
 deepdiff==8.6.2
 duckdb==2.0.1
 idna==3.20
@@ -36,8 +39,10 @@ packaging==26.4
 parsedatetime==2.6
 pathspec==1.0.4
 protobuf==6.33.6
+pycparser==3.12
 pydantic==2.14.4
 pydantic_core==2.50.5
+pyOpenSSL==26.4.0
 python-dateutil==2.9.0.post0
 python-dotenv==1.2.4
 python-slugify==9.2.0
@@ -49,11 +54,13 @@ referencing==0.37.0
 requests==2.34.2
 rpds-py==2026.9.1
 six==1.17.0
+snowflake-connector-python==5.2.0
 snowplow-tracker==1.1.0
 sqlglot==30.35.0
 sqlparse==0.6.1
 tabulate==0.10.0
 text-unidecode==1.3
+tomlkit==0.15.3
 typing-inspection==0.4.5
 typing_extensions==4.16.0
 tzdata==2026.6

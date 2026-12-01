@@ -1,6 +1,6 @@
 # Eau & sécheresse : suivi des nappes phréatiques d'Île-de-France
 
-Pipeline de données **ELT** qui collecte chaque jour le niveau des nappes phréatiques franciliennes depuis l'API publique **Hub'Eau**. Il les historise dans une base locale **DuckDB** et préparera des indicateurs de sécheresse consultables dans un dashboard.
+Pipeline de données **ELT** qui collecte chaque jour le niveau des nappes phréatiques franciliennes depuis l'API publique **Hub'Eau**. Il les historise dans une base locale **DuckDB**, les transforme avec **dbt** en indicateurs de sécheresse, et le même projet dbt tourne aussi dans l'entrepôt cloud **Snowflake**. Un dashboard viendra ensuite.
 
 > Projet personnel de data engineering, construit pas à pas. Ingénieure agronome de formation, j'ai choisi un sujet où la donnée sert directement un enjeu agricole et environnemental : la disponibilité de l'eau souterraine.
 
@@ -29,7 +29,7 @@ Principe **ELT** : on stocke d'abord la donnée **brute**, telle que l'API la re
 |---|---|
 | 1. Exploration de l'API, extraction et chargement brut | ✅ terminé (22/11/2026) |
 | 2. Ingestion fiable et incrémentale, migration vers DuckDB | ✅ terminé (28/11/2026) |
-| 3. Transformations dbt (staging, faits/dimensions, tests), cible Snowflake | 🔄 en cours (modèles et indicateur de sécheresse sous DuckDB le 29/11 ; reste Snowflake) |
+| 3. Transformations dbt (staging, faits/dimensions, tests), cible Snowflake | ✅ terminé (01/12/2026) |
 | 4. Croisement avec la météo (Open-Meteo), orchestration Prefect | ⏳ à venir |
 | 5. Dashboard Streamlit | ⏳ à venir |
 
@@ -117,6 +117,14 @@ raw_chroniques ─> stg_chroniques ─> fct_niveaux_journaliers ─> normales_me
 
 **Pourquoi standardiser l'écart.** Au 29/11/2026, la nappe la plus basse en mètres est celle de Penchard (77), à 2,84 m sous sa normale de novembre. Mais cette nappe varie habituellement de plusieurs mètres : rapporté à sa variabilité, cet écart est banal, et elle sort du classement standardisé. À l'inverse, à Montchauvet (78), un écart de 13 cm seulement représente 1,8 écart-type, car la nappe y est très stable. Un écart en mètres ne se compare donc pas d'une station à l'autre, alors qu'un écart standardisé si.
 
+### Seconde cible : Snowflake
+Le même projet dbt s'exécute aussi dans **Snowflake**, l'entrepôt de données cloud, à côté de DuckDB en local (deux cibles dans `profiles.yml`, `dbt build --target snowflake`).
+
+- **Chargement du brut** : les fichiers JSON sont déposés dans un *stage* interne, puis copiés par `COPY INTO` dans des tables à une colonne `VARIANT` (le JSON tel quel), avec le nom du fichier d'origine (`METADATA$FILENAME`). Le schéma `RAW` garde ce brut intact ; dbt construit ses modèles dans le schéma `ANALYTICS`.
+- **Un seul code dbt pour deux bases** : seule la couche staging s'adapte à la cible (`{% if target.type == 'snowflake' %}`). Côté Snowflake, elle extrait les champs du JSON (`v:code_bss::STRING`) et dédoublonne avec `QUALIFY ROW_NUMBER() OVER (PARTITION BY code_bss, date_mesure ORDER BY fichier DESC) = 1`. Le brut contient en effet 635 544 lignes (une mesure provisoire est republiée le lendemain), et Snowflake ne fait pas respecter les clés primaires. Les marts, eux, sont identiques sur les deux cibles.
+- **Résultat vérifié** : `dbt build --target snowflake` passe (7 modèles, 19 tests), et les deux cibles donnent les mêmes chiffres (635 236 mesures, 64 stations, mêmes écarts à la normale).
+- **Sécurité** : dbt se connecte avec un utilisateur technique dédié (`DBT_USER`, type `SERVICE`) authentifié par **paire de clés RSA** ; ni mot de passe ni clé dans le dépôt. Les objets appartiennent au rôle `SYSADMIN`, pas au super-administrateur.
+
 **Une nappe inertielle.** À Mareil-le-Guyon (78), la normale mensuelle culmine en mai et atteint son minimum en décembre : la pluie d'hiver met plusieurs mois à traverser le sol avant de recharger la nappe. Ce décalage distingue les nappes inertielles des nappes réactives, et servira de variable au clustering des stations.
 
 ## Lancer le projet
@@ -134,7 +142,7 @@ python src/load.py               # 4. chargement de raw_chroniques
 
 Les étapes dépendent les unes des autres : la liste des stations suivies vient de `raw_stations`, et la date de reprise de l'incrémental vient de `raw_chroniques`. Pour reconstruire entièrement la base DuckDB depuis les fichiers bruts : `python src/init_duckdb.py`.
 
-Puis les transformations et les tests : `cd eau_dbt` puis `dbt build` (la connexion à la base se règle dans `~/.dbt/profiles.yml`, avec `path: ../data/eau_secheresse.duckdb`).
+Puis les transformations et les tests : `cd eau_dbt` puis `dbt build` (la connexion à la base se règle dans `~/.dbt/profiles.yml`, avec `path: ../data/eau_secheresse.duckdb`). Pour Snowflake : `dbt build --target snowflake`, avec une cible `snowflake` dans le même `profiles.yml` (compte, `DBT_USER`, `private_key_path`, rôle, warehouse, base `EAU_SECHERESSE`, schéma `ANALYTICS`).
 
 Cet enchaînement sera confié à un orchestrateur (Prefect) en semaine 4.
 
@@ -148,12 +156,15 @@ Cet enchaînement sera confié à un orchestrateur (Prefect) en semaine 4.
 | Dates au format ISO `AAAA-MM-JJ` | L'ordre alphabétique correspond à l'ordre chronologique, donc `MAX()` et les comparaisons fonctionnent sur du texte |
 | SQLite pour démarrer, DuckDB ensuite | SQLite pour apprendre les bases sans serveur ; DuckDB, base orientée colonnes, pour l'analytique |
 | DuckDB en local, Snowflake comme seconde cible dbt | Découvrir un entrepôt cloud tout en gardant un projet qui fonctionne gratuitement en local |
+| Brut en `VARIANT` dans Snowflake, nettoyage dans dbt | Charger sans dépendre du format du JSON ; le typage et le dédoublonnage sont versionnés et testés comme le reste des transformations |
+| Utilisateur de service + paire de clés pour dbt | Pas de mot de passe à stocker ; c'est la méthode recommandée par Snowflake pour les connexions automatisées |
 
 ## Limites connues et prochaines étapes
 
 - Les `CREATE TABLE` sont dupliqués entre `load.py` et `init_duckdb.py` : à regrouper dans un module commun pour éviter que les deux schémas divergent.
 - La normale mensuelle est une moyenne de toutes les mesures journalières : les années les mieux mesurées pèsent davantage. L'IPS officiel part de moyennes mensuelles par année.
-- Prochaine étape : Snowflake comme seconde cible dbt, puis Open-Meteo et l'orchestration Prefect.
+- Les objets Snowflake (warehouse, base, stage, tables brutes) sont créés à la main dans une feuille SQL, à versionner dans `snowflake/setup.sql`.
+- Prochaine étape : Open-Meteo et l'orchestration Prefect.
 
 ## Sources
 
