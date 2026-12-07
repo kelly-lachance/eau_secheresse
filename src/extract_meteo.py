@@ -16,7 +16,7 @@ logging.basicConfig(
 
 con = duckdb.connect("data/eau_secheresse.duckdb")
 URL_METEO = "https://archive-api.open-meteo.com/v1/archive"
-start_date = "2015-01-01"
+derniere_date = "2015-01-01"
 daily = "precipitation_sum,et0_fao_evapotranspiration"
 timezone = "Europe/Paris"
 
@@ -26,6 +26,14 @@ WHERE date_debut_mesure <= '2016-01-01'
   AND date_fin_mesure  >= '2026-01-01'
   AND nb_mesures_piezo >= 3300""")
 stations = con.fetchall()
+
+con.execute("""SELECT code_bss, MAX(date) FROM raw_meteo
+GROUP BY code_bss""")
+date_max_meteo = con.fetchall()
+date_meteo = {}
+for code_bss, derniere_date in date_max_meteo :
+    date_meteo[code_bss] = derniere_date
+  
 con.close()
 logging.info(f"{len(stations)} stations suivies")
 
@@ -33,13 +41,13 @@ logging.info(f"{len(stations)} stations suivies")
 mesures_meteo = []
 nb_stations_interrogees = 0
 for code_bss, x, y in stations : 
-    parametres_meteo = {"latitude" : y, "longitude" : x, "start_date" : start_date, "end_date" : date.today() - timedelta(days=7), "daily" : daily,"timezone": timezone } 
+    parametres_meteo = {"latitude" : y, "longitude" : x, "start_date" : date_meteo.get(code_bss, "2015-01-01"), "end_date" : date.today() - timedelta(days=7), "daily" : daily,"timezone": timezone } 
     reponse = appeler_api(URL_METEO,parametres_meteo)
     donnees_meteo = reponse.json()
     donnees_meteo["code_bss"] = code_bss
     mesures_meteo.append(donnees_meteo)
     nb_stations_interrogees+= 1
-    time.sleep(15)
+    time.sleep(1)
     
 if nb_stations_interrogees == len(stations): 
     logging.info(f"Le chargement est complet, vous avez chargé {nb_stations_interrogees}  / {len(stations)} stations")

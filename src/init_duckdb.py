@@ -12,6 +12,9 @@ logging.basicConfig(
 )
 
 con = duckdb.connect("data/eau_secheresse.duckdb")
+con.execute("""DROP TABLE IF EXISTS raw_stations""")
+con.execute("""DROP TABLE IF EXISTS raw_chroniques""")
+con.execute("""DROP TABLE IF EXISTS raw_meteo""")
 
 #Chargement des stations dans la table eau_secheresse.duckdb
 con.execute ("""
@@ -67,8 +70,7 @@ ajoutee = compteur_apres[0] - compteur_avant[0]
 logging.info(f"Nouvelles chroniques chargées : {ajoutee} sur un total de {compteur_apres[0]}")
 
 
-#Chargement des données météo dans la table raw_meteo.duckdb
-
+#Chargement des données de meteo dans la table raw_meteo.duckdb
 con.execute ("""
     CREATE TABLE IF NOT EXISTS raw_meteo (
     code_bss TEXT,
@@ -79,18 +81,12 @@ con.execute ("""
     )
 """)
 
+Liste_historique = sorted(glob.glob("data/brut/meteo_*.json"))
 con.execute("SELECT COUNT(*) FROM raw_meteo")
-compteur_avant = con.fetchone()[0]
-fichier_meteo = f"data/brut/meteo_{date.today()}.json"
-if not os.path.exists(fichier_meteo) : 
-    message = f"Fichier absent : {fichier_meteo}"
-    logging.error(message)
-    raise ValueError(message)
-con.execute(f"SELECT COUNT(*) FROM read_json_auto('{fichier_meteo}')")
-nb_recues = con.fetchone()[0]
-logging.info(f"Nombre chronique du fichier {fichier_meteo} à ajouter dans la base : {nb_recues}")
-con.execute(f"""INSERT OR REPLACE INTO raw_meteo
-                SELECT code_bss, UNNEST(daily.time) AS date, UNNEST(daily.precipitation_sum) AS precipitation_sum,UNNEST(daily.et0_fao_evapotranspiration) AS et0_fao_evapotranspiration
+compteur_avant = con.fetchone()
+for fichier_meteo in Liste_historique : 
+    con.execute(f"""INSERT OR REPLACE INTO raw_meteo (code_bss, date, precipitation_sum, et0_fao_evapotranspiration)
+                SELECT code_bss, UNNEST(daily.time)::DATE AS date, UNNEST(daily.precipitation_sum) AS precipitation_sum,UNNEST(daily.et0_fao_evapotranspiration) AS et0_fao_evapotranspiration
                 FROM read_json_auto('{fichier_meteo}')""")
 con.execute("SELECT COUNT(*) FROM raw_meteo")
 compteur_apres = con.fetchone()

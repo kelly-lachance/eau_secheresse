@@ -1,96 +1,182 @@
-# Projet portfolio : pipeline de suivi de la sécheresse (Hub'Eau)
+# Eau & sécheresse : suivi des nappes phréatiques d'Île-de-France
 
-## L'idée en une phrase
-Un pipeline ELT qui collecte chaque jour le niveau des nappes phréatiques d'Île-de-France (API Hub'Eau ; V1 démarrée sur les Yvelines, élargie aux 8 départements franciliens en semaine 2). Il historise ces mesures, les croise avec la météo (Open-Meteo) et calcule des indicateurs de sécheresse visibles dans un petit dashboard.
+Pipeline de données **ELT** qui collecte chaque jour le niveau des nappes phréatiques franciliennes depuis l'API publique **Hub'Eau**. Il les historise dans une base locale **DuckDB**, les transforme avec **dbt** en indicateurs de sécheresse, et le même projet dbt tourne aussi dans l'entrepôt cloud **Snowflake**. Un dashboard viendra ensuite.
 
-## Architecture visée (V1)
-```
-API Hub'Eau (nappes)  ─┐
-                       ├─> Python (extract + load) ─> base locale (SQLite puis DuckDB)
-API Open-Meteo (pluie) ─┘        │                              │
-                                 │                     dbt : staging -> marts + tests
-                     orchestrateur (Prefect) lance tout chaque jour      │
-                                                              dashboard (Streamlit)
-```
-Tout tourne en local et le code vit sur GitHub. C'est ce dépôt GitHub qui ira dans ton portfolio.
-
-## Rythme
-**Préférence de Kelly :** 2 questions essentielles maximum par message. On privilégie l'avancement du projet, et les questions de compréhension servent seulement quand elles débloquent quelque chose.
-
-Le planning compte 5 semaines. Chaque semaine prévoit 4 petites séances en semaine (15-30 min) et 2 séances de 2h le week-end. En semaine, on fait de la lecture, des exos courts et des petites corrections. Le week-end, on construit les gros morceaux. Si une notion bloque, on fait une pause exo dessus : on ne passe à l'étape suivante que quand tu sais **expliquer** ce que fait ton code.
+> Projet personnel de data engineering, construit pas à pas. Ingénieure agronome de formation, j'ai choisi un sujet où la donnée sert directement un enjeu agricole et environnemental : la disponibilité de l'eau souterraine.
 
 ---
 
-## Semaine 1 : découvrir l'API et faire un premier chargement brut
-**Objectif :** récupérer les mesures d'une station et les stocker telles quelles dans SQLite.
+## Pourquoi ce projet ?
 
-- Semaine : installer l'environnement (Python, environnement virtuel, Git, un dépôt GitHub vide avec un README). Explorer la documentation Hub'Eau « Piézométrie » dans le navigateur. Choisir ton département et 5 à 10 stations.
-- Week-end 1 : écrire un script `extract.py` qui appelle l'API pour **une** station et sauvegarde la réponse JSON brute.
-- Week-end 2 : écrire `load.py` qui insère ces mesures dans une table `raw_mesures_nappes` de SQLite (ce qu'on a déjà vu ensemble : connexion, curseur, requêtes paramétrées, commit).
+Les nappes phréatiques alimentent l'irrigation, l'eau potable et les cours d'eau en été. Suivre leur niveau dans le temps permet de repérer une sécheresse qui s'installe, bien avant qu'elle soit visible en surface. Le réseau national de piézomètres (ADES / BRGM) publie ces mesures en open data via l'API Hub'Eau. Ce projet les transforme en un jeu de données propre, historisé et mis à jour automatiquement.
 
-**Notions :** requête HTTP (GET, paramètres, codes de retour), format JSON, pagination d'une API, différence entre donnée brute et donnée transformée (le « EL » de ELT).
-**Livrable :** une table SQLite remplie et un premier commit sur GitHub.
-**Tu sais expliquer :** pourquoi on stocke d'abord le brut sans le transformer.
+## Architecture
 
-## Semaine 2 : rendre l'ingestion fiable et incrémentale
-**Objectif :** pouvoir relancer le script chaque jour sans doublons ni plantage.
+```
+API Hub'Eau (piézométrie) ─┐
+                           ├─> Python (extract + load) ─> DuckDB
+API Open-Meteo (pluie)  ───┘          │                       │
+                                      │              dbt : staging -> marts + tests
+                    orchestration Prefect (quotidienne)       │   (DuckDB local + Snowflake)
+                                                     dashboard Streamlit
+```
 
-- Semaine : élargir aux 8 départements d'Île-de-France (75, 77, 78, 91, 92, 93, 94, 95), le département étant un paramètre du code ; boucler sur toutes les stations, gérer la pagination et les erreurs (API indisponible, station sans données), ajouter des logs.
-- Week-end 1 : passer au **chargement incrémental**. Le script cherche la dernière date déjà chargée et ne demande à l'API que ce qui est nouveau. Il rend aussi le chargement **idempotent** : le relancer deux fois donne le même résultat.
-- Week-end 2 : migrer de SQLite vers **DuckDB**, une base orientée colonnes, plus adaptée à l'analytique, et comprendre pourquoi.
+Principe **ELT** : on stocke d'abord la donnée **brute**, telle que l'API la renvoie (fichiers JSON puis tables `raw_*`), et on ne la transforme qu'ensuite. Si une règle de calcul change, il suffit de rejouer la transformation sans réinterroger l'API.
 
-**Notions :** incrémental et full refresh, idempotence, clé unique, base orientée lignes et base orientée colonnes.
-**Livrable :** un script qu'on peut lancer tous les jours sans risque.
-**Tu sais expliquer :** ce qui se passe si le script plante au milieu et qu'on le relance.
+## Avancement
 
-## Semaine 3 : transformer avec dbt
-**Objectif :** passer des données brutes à des tables propres et à des indicateurs.
+| Étape | Statut |
+|---|---|
+| 1. Exploration de l'API, extraction et chargement brut | ✅ terminé (22/11/2026) |
+| 2. Ingestion fiable et incrémentale, migration vers DuckDB | ✅ terminé (28/11/2026) |
+| 3. Transformations dbt (staging, faits/dimensions, tests), cible Snowflake | ✅ terminé (01/12/2026) |
+| 4. Croisement avec la météo (Open-Meteo), orchestration Prefect | 🔄 en cours (météo extraite et chargée le 07/12 ; reste la jointure dbt, Prefect, le clustering) |
+| 5. Dashboard Streamlit | ⏳ à venir |
 
-- Semaine : installer dbt (avec l'adaptateur DuckDB), comprendre la structure d'un projet dbt, déclarer ta table brute comme `source`.
-- Week-end 1 : créer les modèles de **staging** (renommage, typage, nettoyage) puis une dimension `dim_stations` et une table de faits `fct_niveaux_journaliers`.
-- Week-end 2 : calculer un indicateur de sécheresse, par exemple l'écart du niveau du jour à la moyenne historique du même mois, avec des fonctions de fenêtrage. Ajouter des **tests dbt** (not_null, unique, relationships).
+## Les données en chiffres (au 28/11/2026)
 
-- **Snowflake (choix du 21/11) :** activer l'essai gratuit Snowflake au début de cette semaine (pas avant), charger le brut dans un stage puis `COPY INTO` une colonne `VARIANT`, et déclarer deux cibles dbt : DuckDB en local et Snowflake dans le cloud. Le projet doit rester utilisable en local après la fin de l'essai.
+- **6 471 stations** piézométriques référencées en Île-de-France (8 départements).
+- **64 stations retenues** pour le suivi : un historique d'au moins 10 ans, encore actives en 2026 et au moins 3 300 mesures.
+- **635 236 mesures** journalières en base, une par station et par jour : 634 890 issues du chargement initial de l'historique, le reste ajouté par les passages incrémentaux quotidiens depuis le 24/11/2026. Certaines séries remontent à plus de 50 ans, comme celle de la station 01825X0091/P1 à Mareil-le-Guyon (78), suivie depuis 1972.
 
-**Notions :** couches staging / marts, `ref()` et `source()`, entrepôt cloud (Snowflake, stage, VARIANT), star schema (faits et dimensions), fonctions de fenêtrage, tests de données.
-**Livrable :** un `dbt build` qui passe, avec ses tests au vert.
-**Tu sais expliquer :** la différence entre une table de faits et une dimension, avec ton propre projet comme exemple.
+| Département | Stations référencées | Stations retenues |
+|---|---:|---:|
+| 75 Paris | 2 069 | 1 |
+| 77 Seine-et-Marne | 1 256 | 35 |
+| 78 Yvelines | 177 | 11 |
+| 91 Essonne | 146 | 11 |
+| 92 Hauts-de-Seine | 1 053 | 0 |
+| 93 Seine-Saint-Denis | 707 | 0 |
+| 94 Val-de-Marne | 623 | 0 |
+| 95 Val-d'Oise | 440 | 6 |
 
-## Semaine 4 : ajouter la météo et orchestrer
-**Objectif :** croiser deux sources et automatiser le pipeline.
+Paris et la petite couronne comptent beaucoup de stations, mais presque aucune ne passe le filtre. Il s'agit probablement de points de mesure ponctuels (chantiers, études), dont l'historique est trop court ou interrompu. C'est pourquoi la grande couronne concentre les stations retenues.
 
-- Semaine : explorer l'API Open-Meteo (précipitations et évapotranspiration journalières) et l'ingérer aux coordonnées de tes stations, avec le même modèle que les semaines 1 et 2.
-- Week-end 1 : joindre météo et nappes dans dbt. Le défi : les granularités ne sont pas les mêmes (point GPS ou station, cumul ou mesure ponctuelle).
-- Week-end 2 : orchestrer avec **Prefect**. Un flow enchaîne extraction Hub'Eau, extraction météo puis `dbt build`, et est planifié chaque jour.
+## Ce qui est en place
 
-- **Machine learning (choix du 24/11) :** en fin de semaine, environ 2 séances, regrouper les stations par comportement avec un **clustering (KMeans)** sur des variables calculées dans dbt (amplitude saisonnière, vitesse de réaction à la pluie, tendance). Le résultat, « nappes réactives » contre « nappes inertielles », sera affiché sur la carte Streamlit. Le ML reste un consommateur des tables propres du pipeline.
+### Extraction (`src/extract.py`, `src/extract_chroniques.py`, module commun `src/api_hubeau.py`)
+- Appels à l'API Hub'Eau avec `requests` : paramètres, en-tête `User-Agent` et délai d'attente maximal (timeout).
+- **Pagination** complète : on suit le lien `next` jusqu'à `null`, avec un garde-fou sur le nombre maximal de pages.
+- **Relances automatiques** (`appeler_api`) : 3 tentatives espacées de 15 s en cas de timeout, d'erreur serveur 5xx ou de problème réseau. Une erreur 4xx arrête tout de suite le script, car c'est la requête qu'il faut corriger.
+- **Contrôles qualité** : le nombre de lignes reçues doit égaler le `count` annoncé par l'API, et le nombre de fichiers produits doit égaler le nombre de stations suivies.
+- Les réponses brutes sont sauvegardées en JSON dans `data/brut/` (non versionné).
+- **Mode incrémental** : pour chaque station, le script lit en base la date de la dernière mesure (`MAX(date_mesure)`) et ne demande à l'API que les mesures à partir de cette date. Chaque passage écrit **un seul fichier daté** regroupant toutes les stations (`chroniques_incr_<AAAA-MM-JJ>.json`) : l'historique brut reste intact, et chaque mesure porte sa propre clé (station + date).
+- **Garde-fou contre l'échec silencieux** : si aucune des 64 stations ne renvoie de mesure, le script s'arrête en erreur au lieu d'afficher « OK ».
 
-**Notions :** jointure de sources hétérogènes, DAG (graphe de dépendances entre tâches), planification, relance en cas d'échec.
-**Livrable :** un pipeline complet déclenché automatiquement.
-**Tu sais expliquer :** pourquoi un orchestrateur plutôt qu'un simple cron.
+### Chargement (`src/load.py`)
+- Base DuckDB `data/eau_secheresse.duckdb` (un seul fichier, sans serveur) avec deux tables brutes :
+  - `raw_stations` : clé primaire `code_bss` ;
+  - `raw_chroniques` : **clé primaire composite** (`code_bss`, `date_mesure`), soit une mesure par station et par jour.
+- Chargement **idempotent** avec `INSERT OR REPLACE` : relancer le script ne crée jamais de doublon.
+- Lecture du JSON **directement en SQL** avec `read_json_auto` : plus de boucle Python ni d'`executemany`, le fichier du jour est chargé en une seule requête `INSERT OR REPLACE ... SELECT`.
+- Types stricts : dates en `DATE`, coordonnées et niveaux en `DOUBLE`, horodatage en `BIGINT` (millisecondes).
+- La liste des stations suivies est **calculée en SQL** à partir de `raw_stations`, et non écrite en dur.
+- **Contrôle du chargement incrémental** : le nombre de mesures reçues est compté dans le fichier, puis un `COUNT` avant et après le chargement vérifie `0 ≤ lignes ajoutées ≤ mesures reçues`. Le journal indique les mesures reçues, ajoutées et remplacées : au moins 64 remplacements sont attendus à chaque passage, un par station, à cause du chevauchement volontaire d'un jour.
+- Le script s'arrête en erreur si le fichier du jour est absent. Il signale ensuite en `WARNING` les stations sans mesure depuis plus de 30 jours (16 au 28/11).
+- **Validé en conditions réelles** : sous SQLite le 24/11/2026 (ce premier passage a révélé 15 doublons, corrigés, voir ci-dessous), puis sous DuckDB le 28/11/2026 (181 mesures reçues, 117 ajoutées, 64 remplacées ; une relance automatique de l'API a réussi à la 3e tentative).
 
-## Semaine 5 : rendre le projet présentable
-**Objectif :** que quelqu'un comprenne ton projet en 2 minutes.
+### Météo (`src/extract_meteo.py`, `src/load_meteo.py`)
+- **Pluie et évapotranspiration de référence (ET₀)** journalières, depuis l'API historique **Open-Meteo**, aux coordonnées de chacune des 64 stations, depuis le 01/01/2015 : un an de marge avant les mesures de nappe, car la pluie met des mois à atteindre une nappe inertielle.
+- **Format différent de Hub'Eau** : l'API renvoie les données en colonnes (une liste par variable). Le chargement les remet en lignes avec `UNNEST` en SQL, dans `raw_meteo` (clé : station + date).
+- **Incrémental** : chaque station repart de sa dernière date déjà chargée, avec une semaine de décalage sur aujourd'hui (l'archive météo est publiée avec quelques jours de retard). Le premier passage a récupéré 278 208 jours, le suivant 384 (dont 64 remplacés), en moins de 2 minutes au lieu de 16.
+- **Contrôles** : nombre de stations interrogées, aucune station sans données, nombre de jours reçus comparé au nombre attendu (jours × stations), comptage reçues / ajoutées en base. Un second chargement du même fichier n'ajoute aucune ligne (idempotence vérifiée).
 
-- Semaine : construire un petit dashboard **Streamlit** (carte des stations en alerte, courbe nappe et pluie pour une station).
-- Week-end 1 : écrire le README (contexte métier agro, schéma d'architecture, comment lancer le projet, choix techniques et leurs limites).
-- Week-end 2 : relire le code, nettoyer, préparer le « pitch » de 2 minutes pour un entretien et ajouter le projet à ton portfolio.
+### Migration vers DuckDB (`src/init_duckdb.py`)
+- Reconstruction complète de la base DuckDB **à partir des seuls fichiers bruts**, sans réinterroger l'API : `read_json_auto` lit les fichiers JSON directement en SQL.
+- Les fichiers de mesures sont chargés **un par un, dans l'ordre chronologique** (historique, puis incrémentaux triés par date) : avec `INSERT OR REPLACE`, la dernière version chargée d'une mesure gagne, donc une correction ne peut jamais être écrasée par une version provisoire plus ancienne.
+- **Migration vérifiée** en comparant les deux bases avec `EXCEPT` (DuckDB lit la base SQLite via `ATTACH`) : mêmes 635 105 couples (station, date), zéro écart.
+- Ce script sert désormais de **full refresh** (reconstruction en cas de base corrompue ou de changement de schéma), à côté du chargement incrémental quotidien. Il supprime puis recrée les trois tables brutes (stations, mesures, météo) : le 07/12/2026, il a reconstruit 6 471 stations, 635 236 mesures et 278 528 jours de météo à l'identique, uniquement depuis `data/brut/`.
+- Tout le pipeline quotidien (`extract_chroniques.py` et `load.py`) lit et écrit désormais dans DuckDB ; SQLite n'est plus utilisé.
 
-**Livrable :** un dépôt GitHub propre et une section portfolio.
+### Transformations dbt (`eau_dbt/`)
+Le **T** de l'ELT : des modèles SQL versionnés, que dbt exécute dans DuckDB dans l'ordre de leurs dépendances (`source()`, `ref()`), puis qu'il teste.
 
----
+![Graphe des modèles dbt (dbt docs)](docs/dbt_lineage.png)
 
-## Pistes pour une V2 (plus tard, selon ta formation)
-- Ajouter la **qualité des eaux** (nitrates, pesticides) via Hub'Eau : très parlant pour un profil agro.
-- Mettre en place la CI avec GitHub Actions (tests dbt à chaque push).
-- Passer dans le cloud (stockage objet et un entrepôt type BigQuery).
-- Conteneuriser avec Docker.
+```
+raw_stations ──> stg_stations ──> dim_stations ─────────────────────┐
+raw_chroniques ─> stg_chroniques ─> fct_niveaux_journaliers ─> normales_mensuelles
+                                         │                           │
+                                         └──────> fct_ecart_normale <┘ ──> etat_actuel_nappes
+```
 
-## Suivi
-| Semaine | Statut | Notions acquises | Remarques |
-|---|---|---|---|
-| 1 | terminée (22/11) | Lecture d'une URL d'API (paramètres, filtres optionnels), champ count, pagination (size, page, next = null en fin), clé unique code_bss, venv + requirements.txt + .gitignore, requests (params, headers, timeout, codes HTTP 4xx/5xx), json.dump vers data/brut/, full refresh idempotent, boucle while de pagination (next, garde-fou page_max, extend, contrôle len == count), code 206, débogage (print(r.url), lecture d'erreur), fonctions (def/return, variables locales), Content-Type, load.py : json.load + sqlite3 (CREATE TABLE, PRIMARY KEY, codes en TEXT, executemany avec :noms) — 6471 stations IDF chargées (INSERT OR REPLACE), 64 stations utiles après filtre ; chroniques des 64 stations extraites avec appeler_api (retry 3 essais, attente, 4xx vs 5xx), reprise via os.path.exists ; raw_chroniques chargée (clé composite code_bss + timestamp_mesure) : 634 890 mesures, contrôle COUNT = somme des fichiers avec raise ValueError ; agrégats MAX + HAVING, alias, dates ISO ; fraîcheur : 48 stations à jour, 16 sans mesure depuis plus de 30 jours | Département : Yvelines (78), 177 stations. Filtre stations utiles : `date_debut_mesure <= '2016-01-01' AND date_fin_mesure >= '2026-01-01' AND nb_mesures_piezo >= 3300` (à rendre dynamique en Python). Station test : 01825X0091/P1 (13396 mesures depuis 1972-10-10) |
-| 2 | terminée (28/11) | Incrémental (MAX(date_mesure) par station, param date_debut_mesure, 1 fichier chroniques_incr_AAAA-MM-JJ.json), COUNT avant/après, HAVING, garde-fou échec silencieux, données provisoires et migration de clé (code_bss, date_mesure) avec sauvegarde et rechargement depuis le brut, module commun api_hubeau.py + docstrings, logging (niveaux, basicConfig, contexte), DuckDB (read_json_auto, glob trié, full refresh init_duckdb.py vs incrémental load.py, ATTACH SQLite + EXCEPT, CTE WITH, INTERVAL, fetchone()[0]) ; 93 mesures perdues du brut retrouvées et rattrapées (date_fin_mesure exclusive) | 635 236 mesures au 28/11, migration prouvée (EXCEPT = 0). SQLite abandonné |
-| 3 | à faire | | |
-| 4 | à faire | | |
-| 5 | à faire | | |
+- **Staging** (`stg_*`, vues) : une vue par table brute, avec des noms de colonnes explicites et leur unité (`niveau_ngf_m`, `profondeur_m`).
+- **Modèle en étoile** (tables) : `dim_stations`, une ligne par station suivie (commune, département, coordonnées, altitude), porte la règle de sélection des 64 stations ; `fct_niveaux_journaliers`, une ligne par station et par jour, ne garde que les stations de la dimension. Une station qui sort du filtre disparaît donc automatiquement des tables finales.
+- **Indicateur de sécheresse** : `normales_mensuelles` calcule, pour chaque station et chaque mois, le niveau moyen et l'écart-type sur les années complètes passées ; `fct_ecart_normale` compare chaque mesure à la normale de son mois, en mètres (`ecart_m`) et en **écart standardisé** (`ecart_standardise`, écart divisé par l'écart-type), sur le principe de l'indicateur piézométrique standardisé (IPS) du BRGM.
+- **`etat_actuel_nappes`** : une ligne par station avec sa dernière mesure, son écart à la normale, l'ancienneté de la mesure et un statut (`à jour` / `muette` au-delà de 30 jours). C'est la table que lira le dashboard.
+- **Tests** : unicité du grain de chaque modèle (station, ou couple station + date), valeurs non nulles, intégrité entre faits et dimension (`relationships`). `dbt build` construit et teste chaque modèle dans l'ordre, et ne reconstruit pas ce qui dépend d'un modèle en échec.
+
+### Journalisation
+- Module `logging` : chaque script écrit dans `logs/pipeline.log` (non versionné), avec horodatage et niveau.
+- `INFO` pour le déroulement normal, `WARNING` pour les anomalies non bloquantes (relance d'un appel API, station muette depuis plus de 30 jours), `ERROR` juste avant chaque arrêt, `DEBUG` pour le détail (pages, dernière date par station), activable au besoin.
+- Le module commun `api_hubeau.py` émet ses messages sans configurer la journalisation : c'est le script appelant (puis l'orchestrateur) qui décide où ils vont.
+
+## Ce que les données ont déjà montré
+
+**Fraîcheur des données.** Au 22/11/2026, 48 stations ont une mesure datée de moins de 5 jours. 15 stations sont figées à la mi-septembre, la plupart à la même date, ce qui suggère un réseau qui transmet par lots. Une dernière station est muette depuis juin. Un dashboard devra afficher la date de dernière mesure pour qu'une station silencieuse ne passe pas pour une nappe stable.
+
+**Fiabilité de la source.** L'API a connu deux incidents pendant le développement. Le 18/11, elle renvoyait une page HTML d'erreur avec un code 200. Le 22/11, l'endpoint `/chroniques` renvoyait 0 résultat pour toutes les stations de France, alors que `/stations` fonctionnait. Ces incidents ont motivé les relances automatiques et le garde-fou contre l'échec silencieux.
+
+**Données provisoires et choix de la clé.** Le premier passage incrémental a reçu 205 mesures et ajouté 156 lignes, alors qu'on en attendait 141 : 205 moins les 64 mesures de la dernière date déjà en base. En cherchant les couples (station, date) présents deux fois, on a trouvé 15 doublons, tous sur la dernière journée du téléchargement précédent. Par exemple, pour la station 01258X0020/S1 au 20/11, l'API publiait d'abord une mesure de 7 h (47,22 m), puis l'a remplacée par une mesure de fin de journée (47,24 m), avec un autre horodatage. La clé initiale (`code_bss`, `timestamp_mesure`) traitait ces deux versions comme deux mesures distinctes. La clé est donc passée à (`code_bss`, `date_mesure`) : la table a été sauvegardée, recréée puis rechargée à partir des fichiers bruts, sans réinterroger l'API. Résultat : 635 031 lignes et zéro doublon.
+
+**Une migration qui révèle une perte de données.** La première reconstruction de DuckDB depuis le brut a donné 93 lignes de moins que SQLite. La comparaison avec `EXCEPT` les a localisées : 48 stations, toutes entre le 18 et le 21/11. Ces mesures provenaient du premier passage incrémental, dont les fichiers (un par station à l'époque) avaient été supprimés lors du passage au fichier unique : elles n'existaient plus que dans la base, plus dans le brut. Elles ont été récupérées par un appel ponctuel à l'API, enregistré comme un fichier brut à part entière. Au passage, un test a montré que le paramètre `date_fin_mesure` de Hub'Eau **exclut** la date de fin, alors que `date_debut_mesure` l'inclut.
+
+**Pourquoi standardiser l'écart.** Au 29/11/2026, la nappe la plus basse en mètres est celle de Penchard (77), à 2,84 m sous sa normale de novembre. Mais cette nappe varie habituellement de plusieurs mètres : rapporté à sa variabilité, cet écart est banal, et elle sort du classement standardisé. À l'inverse, à Montchauvet (78), un écart de 13 cm seulement représente 1,8 écart-type, car la nappe y est très stable. Un écart en mètres ne se compare donc pas d'une station à l'autre, alors qu'un écart standardisé si.
+
+### Seconde cible : Snowflake
+Le même projet dbt s'exécute aussi dans **Snowflake**, l'entrepôt de données cloud, à côté de DuckDB en local (deux cibles dans `profiles.yml`, `dbt build --target snowflake`).
+
+- **Chargement du brut** : les fichiers JSON sont déposés dans un *stage* interne, puis copiés par `COPY INTO` dans des tables à une colonne `VARIANT` (le JSON tel quel), avec le nom du fichier d'origine (`METADATA$FILENAME`). Le schéma `RAW` garde ce brut intact ; dbt construit ses modèles dans le schéma `ANALYTICS`.
+- **Un seul code dbt pour deux bases** : seule la couche staging s'adapte à la cible (`{% if target.type == 'snowflake' %}`). Côté Snowflake, elle extrait les champs du JSON (`v:code_bss::STRING`) et dédoublonne avec `QUALIFY ROW_NUMBER() OVER (PARTITION BY code_bss, date_mesure ORDER BY fichier DESC) = 1`. Le brut contient en effet 635 544 lignes (une mesure provisoire est republiée le lendemain), et Snowflake ne fait pas respecter les clés primaires. Les marts, eux, sont identiques sur les deux cibles.
+- **Résultat vérifié** : `dbt build --target snowflake` passe (7 modèles, 19 tests), et les deux cibles donnent les mêmes chiffres (635 236 mesures, 64 stations, mêmes écarts à la normale).
+- **Sécurité** : dbt se connecte avec un utilisateur technique dédié (`DBT_USER`, type `SERVICE`) authentifié par **paire de clés RSA** ; ni mot de passe ni clé dans le dépôt. Les objets appartiennent au rôle `SYSADMIN`, pas au super-administrateur.
+
+**Une nappe inertielle.** À Mareil-le-Guyon (78), la normale mensuelle culmine en mai et atteint son minimum en décembre : la pluie d'hiver met plusieurs mois à traverser le sol avant de recharger la nappe. Ce décalage distingue les nappes inertielles des nappes réactives, et servira de variable au clustering des stations.
+
+## Lancer le projet
+
+```bash
+python -m venv .venv
+source .venv/bin/activate        # Windows : .venv\Scripts\activate
+pip install -r requirements.txt
+
+python src/extract.py            # 1. stations d'Île-de-France -> data/brut/
+python src/load.py               # 2. chargement de raw_stations
+python src/extract_chroniques.py # 3. mesures des 64 stations suivies
+python src/load.py               # 4. chargement de raw_chroniques
+python src/extract_meteo.py      # 5. météo aux coordonnées des stations suivies
+python src/load_meteo.py         # 6. chargement de raw_meteo
+```
+
+Les étapes dépendent les unes des autres : la liste des stations suivies vient de `raw_stations`, et la date de reprise de l'incrémental vient de `raw_chroniques`. Pour reconstruire entièrement la base DuckDB depuis les fichiers bruts : `python src/init_duckdb.py`.
+
+Puis les transformations et les tests : `cd eau_dbt` puis `dbt build` (la connexion à la base se règle dans `~/.dbt/profiles.yml`, avec `path: ../data/eau_secheresse.duckdb`). Pour Snowflake : `dbt build --target snowflake`, avec une cible `snowflake` dans le même `profiles.yml` (compte, `DBT_USER`, `private_key_path`, rôle, warehouse, base `EAU_SECHERESSE`, schéma `ANALYTICS`).
+
+Cet enchaînement sera confié à un orchestrateur (Prefect) en semaine 4.
+
+## Choix techniques
+
+| Choix | Pourquoi |
+|---|---|
+| Stockage du JSON brut avant chargement | Rejouer le chargement sans réinterroger l'API, et garder une trace de ce que la source a réellement renvoyé |
+| Clé composite `code_bss` + `date_mesure` | La chronique est journalière : une seule valeur par station et par jour. Une version plus récente d'une mesure remplace donc la version provisoire au lieu de créer un doublon |
+| Incrémental qui repart de la **dernière date** (et non du lendemain) | Récupérer une éventuelle correction de la dernière mesure ; le doublon est absorbé par `INSERT OR REPLACE` |
+| Dates au format ISO `AAAA-MM-JJ` | L'ordre alphabétique correspond à l'ordre chronologique, donc `MAX()` et les comparaisons fonctionnent sur du texte |
+| SQLite pour démarrer, DuckDB ensuite | SQLite pour apprendre les bases sans serveur ; DuckDB, base orientée colonnes, pour l'analytique |
+| DuckDB en local, Snowflake comme seconde cible dbt | Découvrir un entrepôt cloud tout en gardant un projet qui fonctionne gratuitement en local |
+| Brut en `VARIANT` dans Snowflake, nettoyage dans dbt | Charger sans dépendre du format du JSON ; le typage et le dédoublonnage sont versionnés et testés comme le reste des transformations |
+| Utilisateur de service + paire de clés pour dbt | Pas de mot de passe à stocker ; c'est la méthode recommandée par Snowflake pour les connexions automatisées |
+
+## Limites connues et prochaines étapes
+
+- Les `CREATE TABLE` sont dupliqués entre `load.py` et `init_duckdb.py` : à regrouper dans un module commun pour éviter que les deux schémas divergent.
+- Le filtre des 64 stations suivies est écrit deux fois : dans les scripts d'extraction (qui lisent le brut, avant dbt) et dans `dim_stations`. À centraliser (fichier de configuration ou seed dbt) pour qu'ils ne divergent pas.
+- La normale mensuelle est une moyenne de toutes les mesures journalières : les années les mieux mesurées pèsent davantage. L'IPS officiel part de moyennes mensuelles par année.
+- Les objets Snowflake (warehouse, base, stage, tables brutes) sont créés à la main dans une feuille SQL, à versionner dans `snowflake/setup.sql`.
+- La météo est celle de la maille de grille Open-Meteo qui contient la station (réanalyse sur des mailles de plusieurs kilomètres), pas une mesure sur le site même.
+- Prochaine étape : relier pluie et niveau des nappes dans dbt, puis l'orchestration Prefect.
+
+## Sources
+
+- [Hub'Eau, API Piézométrie](https://hubeau.eaufrance.fr/page/api-piezometrie) : données ADES / BRGM, licence ouverte Etalab.
+- [Open-Meteo, API historique](https://open-meteo.com/en/docs/historical-weather-api) : précipitations et évapotranspiration de référence (ET₀), licence CC BY 4.0.
