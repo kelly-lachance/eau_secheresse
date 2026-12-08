@@ -21,3 +21,21 @@ models:
       - name: niveau_ngf_m
         data_tests:
           - not_null
+
+  - name: stg_meteo
+    data_tests: 
+      - unique:
+          column_name: "code_bss || '|' || CAST(date_mesure AS VARCHAR)"
+    columns:
+      - name: code_bss
+        data_tests:
+          - not_null
+      - name: date_mesure
+        data_tests:
+          - not_null
+      - name: pluie_mm
+        data_tests:
+          - not_null
+      - name: et0_mm
+        data_tests:
+          - not_null

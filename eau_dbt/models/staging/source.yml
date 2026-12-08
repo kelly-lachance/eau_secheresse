@@ -7,3 +7,5 @@ sources:
         identifier: "{{ 'RAW_STATIONS_JSON' if target.type == 'snowflake' else 'raw_stations'}}"
       - name: raw_chroniques
         identifier: "{{ 'RAW_CHRONIQUES_JSON' if target.type == 'snowflake' else 'raw_chroniques'}}"
+      - name: raw_meteo
+        identifier: "{{ 'RAW_METEO_JSON' if target.type == 'snowflake' else 'raw_meteo'}}"
