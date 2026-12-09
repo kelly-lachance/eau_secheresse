@@ -102,35 +102,7 @@ date_max_station = con.fetchall()
 for code_bss, derniere_date in date_max_station : 
     logging.warning(f"stations dont la dernière mesure date de plus de 30 jours : {code_bss} --> mesure {derniere_date}")
 
-#Chargement des données météo dans la table raw_meteo.duckdb
-con.execute ("""
-    CREATE TABLE IF NOT EXISTS raw_meteo (
-    code_bss TEXT,
-    date DATE,
-    precipitation_sum DOUBLE,
-    et0_fao_evapotranspiration DOUBLE,
-    PRIMARY KEY (code_bss, date)
-    )
-""")
 
-fichier_meteo = f"data/brut/meteo_{date.today()}.json"
-con.execute(f"SELECT COUNT(*) FROM raw_meteo")
-compteur_avant = con.fetchone()[0]
-if not os.path.exists(fichier_meteo) : 
-    message = f"Fichier absent : {fichier_meteo}"
-    logging.error(message)
-    raise ValueError(message)
-con.execute(f"""SELECT COUNT(*) FROM (SELECT code_bss, UNNEST(daily.time)::DATE AS date, UNNEST(daily.precipitation_sum) AS precipitation_sum,UNNEST(daily.et0_fao_evapotranspiration) AS et0_fao_evapotranspiration
-            FROM read_json_auto('{fichier_meteo}'))""")
-nb_recues = con.fetchone()[0]
-logging.info(f"Nombre chronique du fichier {fichier_meteo} à ajouter dans la base : {nb_recues}")
-con.execute(f"""INSERT OR REPLACE INTO raw_meteo (code_bss, date, precipitation_sum, et0_fao_evapotranspiration)
-                SELECT code_bss, UNNEST(daily.time)::DATE AS date, UNNEST(daily.precipitation_sum) AS precipitation_sum,UNNEST(daily.et0_fao_evapotranspiration) AS et0_fao_evapotranspiration
-                FROM read_json_auto('{fichier_meteo}')""")
-con.execute(f"SELECT COUNT(*) FROM raw_meteo")
-compteur_apres = con.fetchone()[0]
-ajoutee = compteur_apres - compteur_avant
-logging.info(f"Nouvelles données météo chargées : {ajoutee} sur un total de {compteur_apres}")
 
 con.close()
 
