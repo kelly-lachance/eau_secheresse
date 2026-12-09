@@ -51,21 +51,6 @@ models:
             arguments:
               values: ['a jour', 'muette']
 
-  - name: meteo_mensuelle
-    data_tests: 
-      - unique:
-          column_name: "code_bss || '|' || CAST(mois AS VARCHAR)"
-    columns:
-      - name: code_bss
-        data_tests: 
-          - not_null
-          - relationships:
-              arguments:
-                to: ref('dim_stations')
-                field: code_bss
-      - name: mois
-        data_tests: 
-          - not_null
 
 
 

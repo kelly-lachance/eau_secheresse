@@ -1,4 +1,4 @@
-{{ config(materialized='table') }}
+
 
 WITH derniere AS (
     SELECT code_bss, MAX(date_mesure) AS derniere_mesure

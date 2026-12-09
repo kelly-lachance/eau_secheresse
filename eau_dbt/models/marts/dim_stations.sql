@@ -1,4 +1,3 @@
-{{ config(materialized='table') }}
 
 SELECT code_bss,code_commune_insee,date_debut_mesure,date_fin_mesure, nom_commune,x,y,altitude_station,nb_mesures_piezo,code_departement,nom_departement,profondeur_investigation
 FROM {{ref('stg_stations')}}

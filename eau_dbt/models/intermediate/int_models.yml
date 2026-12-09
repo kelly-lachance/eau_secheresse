@@ -1,0 +1,53 @@
+version: 2
+models:
+  - name: int_meteo_mensuelle
+    data_tests: 
+      - unique:
+          column_name: "code_bss || '|' || CAST(mois AS VARCHAR)"
+    columns:
+      - name: code_bss
+        data_tests: 
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_stations')
+                field: code_bss
+      - name: mois
+        data_tests: 
+          - not_null
+          
+  - name: int_normales_mensuelles
+    data_tests: 
+      - unique:
+          column_name: "code_bss || '|' || CAST(mois AS VARCHAR)"
+    columns:
+      - name: code_bss
+        data_tests: 
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_stations')
+                field: code_bss
+      - name: mois
+        data_tests: 
+          - not_null
+      - name: niveau_moyen
+        data_tests: 
+          - not_null
+  
+  - name: int_meteo_cumul
+    data_tests: 
+      - unique:
+          column_name: "code_bss || '|' || CAST(mois AS VARCHAR)"
+    columns:
+      - name: code_bss
+        data_tests: 
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_stations')
+                field: code_bss
+      - name: mois
+        data_tests: 
+          - not_null
+

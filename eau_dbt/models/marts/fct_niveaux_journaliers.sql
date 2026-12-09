@@ -1,4 +1,4 @@
-{{ config(materialized='table') }}
+
 
 SELECT c.code_bss, c.date_mesure, c.niveau_ngf_m, c.qualification, c.profondeur_m
 FROM {{ref('stg_chroniques')}} AS c
