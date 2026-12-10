@@ -31,6 +31,24 @@ models:
       - name: ecart_m
         data_tests: 
           - not_null
+
+  - name: fct_niveaux_mensuels
+    data_tests: 
+      - unique:
+          column_name: "code_bss || '|' || CAST(mois AS VARCHAR)"
+    columns:
+      - name: code_bss
+        data_tests: 
+          - not_null
+      - name: mois
+        data_tests: 
+          - not_null
+      - name: niveau_moyen_m
+        data_tests: 
+          - not_null
+      - name: ecart_moyen_m
+        data_tests: 
+          - not_null
   
   - name: etat_actuel_nappes
     columns:

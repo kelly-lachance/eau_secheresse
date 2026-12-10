@@ -1,0 +1,5 @@
+SELECT code_bss, mois,
+pe_3m - AVG(pe_3m) OVER(PARTITION BY code_bss, MONTH(mois)) AS anomalie_pe_3m,
+pe_6m - AVG(pe_6m) OVER(PARTITION BY code_bss, MONTH(mois)) AS anomalie_pe_6m,
+pe_12m - AVG(pe_12m) OVER(PARTITION BY code_bss, MONTH(mois)) AS anomalie_pe_12m
+FROM {{ref('int_meteo_cumul')}}
