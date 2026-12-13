@@ -30,7 +30,7 @@ Principe **ELT** : on stocke d'abord la donnée **brute**, telle que l'API la re
 | 1. Exploration de l'API, extraction et chargement brut | ✅ terminé (22/11/2026) |
 | 2. Ingestion fiable et incrémentale, migration vers DuckDB | ✅ terminé (28/11/2026) |
 | 3. Transformations dbt (staging, faits/dimensions, tests), cible Snowflake | ✅ terminé (01/12/2026) |
-| 4. Croisement avec la météo (Open-Meteo), orchestration Prefect | 🔄 en cours (météo extraite et chargée le 07/12 ; reste la jointure dbt, Prefect, le clustering) |
+| 4. Croisement avec la météo (Open-Meteo), orchestration Prefect | 🔄 en cours (lien pluie-nappes calculé dans dbt le 13/12 ; reste Prefect et le clustering) |
 | 5. Dashboard Streamlit | ⏳ à venir |
 
 ## Les données en chiffres (au 28/11/2026)
@@ -94,17 +94,24 @@ Le **T** de l'ELT : des modèles SQL versionnés, que dbt exécute dans DuckDB d
 ![Graphe des modèles dbt (dbt docs)](docs/dbt_lineage.png)
 
 ```
-raw_stations ──> stg_stations ──> dim_stations ─────────────────────┐
-raw_chroniques ─> stg_chroniques ─> fct_niveaux_journaliers ─> normales_mensuelles
-                                         │                           │
-                                         └──────> fct_ecart_normale <┘ ──> etat_actuel_nappes
+raw_stations ──> stg_stations ──> dim_stations ──────────────────────────────┐
+raw_chroniques ─> stg_chroniques ─> fct_niveaux_journaliers ─> int_normales_mensuelles
+                                         │                                    │
+                                         └─────────> fct_ecart_normale <──────┘ ──> etat_actuel_nappes
+                                                           │
+                                                   fct_niveaux_mensuels ──┐
+raw_meteo ─> stg_meteo ─> int_meteo_mensuelle ─> int_meteo_cumul           ├─> fct_correlation_pluie_nappe
+                                                   ─> int_meteo_anomalie ──┘
 ```
 
-- **Staging** (`stg_*`, vues) : une vue par table brute, avec des noms de colonnes explicites et leur unité (`niveau_ngf_m`, `profondeur_m`).
+- **Trois couches**, matérialisées par dossier dans `dbt_project.yml` : `staging` et `intermediate` en vues, `marts` en tables.
+- **Staging** (`stg_*`, vues) : une vue par table brute, avec des noms de colonnes explicites et leur unité (`niveau_ngf_m`, `profondeur_m`, `pluie_efficace_mm`). `stg_meteo` calcule la **pluie efficace** du jour : pluie moins évapotranspiration, c'est-à-dire l'eau qui peut réellement s'infiltrer.
 - **Modèle en étoile** (tables) : `dim_stations`, une ligne par station suivie (commune, département, coordonnées, altitude), porte la règle de sélection des 64 stations ; `fct_niveaux_journaliers`, une ligne par station et par jour, ne garde que les stations de la dimension. Une station qui sort du filtre disparaît donc automatiquement des tables finales.
-- **Indicateur de sécheresse** : `normales_mensuelles` calcule, pour chaque station et chaque mois, le niveau moyen et l'écart-type sur les années complètes passées ; `fct_ecart_normale` compare chaque mesure à la normale de son mois, en mètres (`ecart_m`) et en **écart standardisé** (`ecart_standardise`, écart divisé par l'écart-type), sur le principe de l'indicateur piézométrique standardisé (IPS) du BRGM.
+- **Indicateur de sécheresse** : `int_normales_mensuelles` calcule, pour chaque station et chaque mois, le niveau moyen et l'écart-type sur les années complètes passées ; `fct_ecart_normale` compare chaque mesure à la normale de son mois, en mètres (`ecart_m`) et en **écart standardisé** (`ecart_standardise`, écart divisé par l'écart-type), sur le principe de l'indicateur piézométrique standardisé (IPS) du BRGM.
+- **Pluie et nappes** (couche `intermediate`) : `int_meteo_mensuelle` agrège la pluie efficace par mois ; `int_meteo_cumul` calcule des **cumuls glissants sur 3, 6, 12 et 24 mois** par fonctions de fenêtrage (`SUM() OVER (PARTITION BY station ORDER BY mois RANGE BETWEEN INTERVAL n MONTH PRECEDING AND CURRENT ROW)`), laissés à NULL tant que la fenêtre est incomplète ; `int_meteo_anomalie` les **désaisonnalise** en retirant la moyenne du même mois calendaire pour la station.
+- **`fct_correlation_pluie_nappe`** : une ligne par station, avec la corrélation entre l'écart mensuel de la nappe à sa normale (`fct_niveaux_mensuels`) et l'anomalie de pluie efficace sur chaque durée (`CORR`), la meilleure corrélation (`GREATEST`) et la durée correspondante. C'est la base du futur clustering des stations.
 - **`etat_actuel_nappes`** : une ligne par station avec sa dernière mesure, son écart à la normale, l'ancienneté de la mesure et un statut (`à jour` / `muette` au-delà de 30 jours). C'est la table que lira le dashboard.
-- **Tests** : unicité du grain de chaque modèle (station, ou couple station + date), valeurs non nulles, intégrité entre faits et dimension (`relationships`). `dbt build` construit et teste chaque modèle dans l'ordre, et ne reconstruit pas ce qui dépend d'un modèle en échec.
+- **Tests** : unicité du grain de chaque modèle (station, couple station + date ou station + mois), valeurs non nulles, intégrité entre faits et dimension (`relationships`), valeurs autorisées (`accepted_values`). Au 13/12/2026 : 13 modèles et 51 tests, tous au vert. `dbt build` construit et teste chaque modèle dans l'ordre, et ne reconstruit pas ce qui dépend d'un modèle en échec.
 
 ### Journalisation
 - Module `logging` : chaque script écrit dans `logs/pipeline.log` (non versionné), avec horodatage et niveau.
@@ -130,6 +137,8 @@ Le même projet dbt s'exécute aussi dans **Snowflake**, l'entrepôt de données
 - **Un seul code dbt pour deux bases** : seule la couche staging s'adapte à la cible (`{% if target.type == 'snowflake' %}`). Côté Snowflake, elle extrait les champs du JSON (`v:code_bss::STRING`) et dédoublonne avec `QUALIFY ROW_NUMBER() OVER (PARTITION BY code_bss, date_mesure ORDER BY fichier DESC) = 1`. Le brut contient en effet 635 544 lignes (une mesure provisoire est republiée le lendemain), et Snowflake ne fait pas respecter les clés primaires. Les marts, eux, sont identiques sur les deux cibles.
 - **Résultat vérifié** : `dbt build --target snowflake` passe (7 modèles, 19 tests), et les deux cibles donnent les mêmes chiffres (635 236 mesures, 64 stations, mêmes écarts à la normale).
 - **Sécurité** : dbt se connecte avec un utilisateur technique dédié (`DBT_USER`, type `SERVICE`) authentifié par **paire de clés RSA** ; ni mot de passe ni clé dans le dépôt. Les objets appartiennent au rôle `SYSADMIN`, pas au super-administrateur.
+
+**Des nappes qui ont de la mémoire.** Pour chaque station, on a cherché quelle durée de pluie passée explique le mieux l'écart de la nappe à sa normale. Avec des fenêtres de 3, 6 et 12 mois, 51 stations sur 64 réagissaient d'abord aux 12 derniers mois, mais 24 stations n'avaient qu'un lien faible avec la pluie (meilleure corrélation inférieure à 0,3), et leur corrélation montait encore à 12 mois. L'ajout d'une fenêtre de **24 mois** a divisé par deux ces liens faibles (de 24 à 12) : **35 stations réagissent d'abord à la pluie des deux dernières années**, 20 à celle de la dernière année, et seulement 9 à des durées de 3 ou 6 mois. Les nappes d'Île-de-France (craie, calcaires de Champigny et de Beauce) sont donc majoritairement très inertielles. Les 12 stations restantes, dont 7 au maximum de 24 mois, sont soit plus lentes encore, soit influencées par autre chose que la pluie (pompages, cours d'eau).
 
 **Une nappe inertielle.** À Mareil-le-Guyon (78), la normale mensuelle culmine en mai et atteint son minimum en décembre : la pluie d'hiver met plusieurs mois à traverser le sol avant de recharger la nappe. Ce décalage distingue les nappes inertielles des nappes réactives, et servira de variable au clustering des stations.
 
@@ -174,7 +183,9 @@ Cet enchaînement sera confié à un orchestrateur (Prefect) en semaine 4.
 - La normale mensuelle est une moyenne de toutes les mesures journalières : les années les mieux mesurées pèsent davantage. L'IPS officiel part de moyennes mensuelles par année.
 - Les objets Snowflake (warehouse, base, stage, tables brutes) sont créés à la main dans une feuille SQL, à versionner dans `snowflake/setup.sql`.
 - La météo est celle de la maille de grille Open-Meteo qui contient la station (réanalyse sur des mailles de plusieurs kilomètres), pas une mesure sur le site même.
-- Prochaine étape : relier pluie et niveau des nappes dans dbt, puis l'orchestration Prefect.
+- La fenêtre la plus longue est de 24 mois : une station dont la réaction est plus lente encore y est rangée aussi. Aller plus loin demanderait un historique météo antérieur à 2015, car chaque mois de fenêtre en plus retire un mois de comparaison.
+- Les normales sont calculées sur toute la durée de chaque série (jusqu'à 1892 pour une station) : une période de référence fixe, par exemple 1991-2020, rendrait les stations plus comparables entre elles.
+- Prochaines étapes : orchestration Prefect, puis clustering KMeans des stations sur leurs corrélations aux quatre durées.
 
 ## Sources
 

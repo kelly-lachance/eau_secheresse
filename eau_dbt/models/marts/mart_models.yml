@@ -69,6 +69,27 @@ models:
             arguments:
               values: ['a jour', 'muette']
 
+  - name: fct_correlation_pluie_nappe 
+    columns:
+      - name: code_bss
+        data_tests: 
+          - not_null
+          - unique
+          - relationships:
+              arguments:
+                to: ref('dim_stations')
+                field: code_bss
+      - name: nb_mois
+        data_tests: 
+          - not_null
+      - name: meilleure_duree
+        data_tests:
+        - accepted_values:
+            arguments:
+              values: [3, 6, 12, 24]
+              quote: false
+              
+
 
 
 
