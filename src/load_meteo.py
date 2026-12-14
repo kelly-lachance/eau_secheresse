@@ -1,7 +1,7 @@
 from datetime import date
-import os
 import logging
 import duckdb
+import glob
 
 
 logging.basicConfig(
@@ -24,13 +24,19 @@ con.execute ("""
     )
 """)
 
-fichier_meteo = f"data/brut/meteo_{date.today()}.json"
-con.execute(f"SELECT COUNT(*) FROM raw_meteo")
+con.execute("SELECT COUNT(*) FROM raw_meteo")
 compteur_avant = con.fetchone()[0]
-if not os.path.exists(fichier_meteo) : 
-    message = f"Fichier absent : {fichier_meteo}"
+liste_incr_meteo = sorted(glob.glob("data/brut/meteo_*.json"))
+if not liste_incr_meteo: 
+    message = f"Fichiers météo absents : {liste_incr_meteo}"
     logging.error(message)
     raise ValueError(message)
+elif date.today().isoformat() not in liste_incr_meteo[-1] :  
+    message = f"Fichier météo ancien : {liste_incr_meteo[-1]}"
+    logging.error(message)
+    raise ValueError(message)
+else : 
+    fichier_meteo = liste_incr_meteo[-1]
 con.execute(f"""SELECT COUNT(*) FROM (SELECT code_bss, UNNEST(daily.time)::DATE AS date, UNNEST(daily.precipitation_sum) AS precipitation_sum,UNNEST(daily.et0_fao_evapotranspiration) AS et0_fao_evapotranspiration
             FROM read_json_auto('{fichier_meteo}'))""")
 nb_recues = con.fetchone()[0]

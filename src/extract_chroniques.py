@@ -1,7 +1,7 @@
 import json
 import duckdb
-from datetime import date
-from api_hubeau import appeler_api, parcourir_les_pages
+from datetime import datetime
+from api_hubeau import parcourir_les_pages
 import logging
 
 logging.basicConfig(
@@ -57,7 +57,8 @@ else :
     logging.error(message)
     raise ValueError(message)
 
-mon_fichier_chronique = f"data/brut/chroniques_incr_{date.today()}.json"
+horodatage = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+mon_fichier_chronique = f"data/brut/chroniques_incr_{horodatage}.json"
 with open(mon_fichier_chronique, "w", encoding="utf-8") as f:
         json.dump(mesures_stations, f, ensure_ascii=False, indent=2)
 logging.info(f"Données écrites dans {mon_fichier_chronique}")

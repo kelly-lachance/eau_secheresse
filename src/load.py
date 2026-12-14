@@ -1,9 +1,8 @@
 
 from datetime import date
-import os
 import logging
 import duckdb
-
+import glob
 
 logging.basicConfig(
      filename="logs/pipeline.log",
@@ -65,11 +64,17 @@ con.execute ("""
 
 con.execute("SELECT COUNT(*) FROM raw_chroniques")
 compteur_avant = con.fetchone()[0]
-mon_fichier = f"data/brut/chroniques_incr_{date.today()}.json"
-if not os.path.exists(mon_fichier) : 
-    message = f"Fichier absent : {mon_fichier}"
+liste_incr = sorted(glob.glob(f"data/brut/chroniques_incr_*.json"))
+if not liste_incr: 
+    message = f"Fichiers absents : {liste_incr}"
     logging.error(message)
     raise ValueError(message)
+elif date.today().isoformat() not in liste_incr[-1] :  
+    message = f"Fichier ancien : {liste_incr[-1]}"
+    logging.error(message)
+    raise ValueError(message)
+else : 
+    mon_fichier = liste_incr[-1]
 con.execute(f"SELECT COUNT(*) FROM read_json_auto('{mon_fichier}')")
 nb_recues = con.fetchone()[0]
 logging.info(f"Nombre chronique du fichier {mon_fichier} à ajouter dans la base : {nb_recues}")

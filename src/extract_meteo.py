@@ -1,6 +1,6 @@
 import json
 import duckdb
-from datetime import date, timedelta
+from datetime import date, timedelta, datetime
 from api_hubeau import appeler_api
 import logging
 import time
@@ -66,7 +66,8 @@ for d in mesures_meteo :
          raise ValueError(message)
 logging.info(f"Total de nouvelles données reçues : {compteur}")
 
-mon_fichier_meteo = f"data/brut/meteo_{date.today()}.json"
+horodatage = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+mon_fichier_meteo = f"data/brut/meteo_{horodatage}.json"
 with open(mon_fichier_meteo, "w", encoding="utf-8") as f:
         json.dump(mesures_meteo, f, ensure_ascii=False, indent=2)
 logging.info(f"Données écrites dans {mon_fichier_meteo}")
