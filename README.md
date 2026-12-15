@@ -30,7 +30,7 @@ Principe **ELT** : on stocke d'abord la donnée **brute**, telle que l'API la re
 | 1. Exploration de l'API, extraction et chargement brut | ✅ terminé (22/11/2026) |
 | 2. Ingestion fiable et incrémentale, migration vers DuckDB | ✅ terminé (28/11/2026) |
 | 3. Transformations dbt (staging, faits/dimensions, tests), cible Snowflake | ✅ terminé (01/12/2026) |
-| 4. Croisement avec la météo (Open-Meteo), orchestration Prefect | 🔄 en cours (lien pluie-nappes calculé dans dbt le 13/12 ; reste Prefect et le clustering) |
+| 4. Croisement avec la météo (Open-Meteo), orchestration Prefect | 🔄 en cours (lien pluie-nappes calculé dans dbt le 13/12 ; pipeline orchestré par Prefect le 14/12 ; reste la planification et le clustering) |
 | 5. Dashboard Streamlit | ⏳ à venir |
 
 ## Les données en chiffres (au 28/11/2026)
@@ -113,6 +113,11 @@ raw_meteo ─> stg_meteo ─> int_meteo_mensuelle ─> int_meteo_cumul          
 - **`etat_actuel_nappes`** : une ligne par station avec sa dernière mesure, son écart à la normale, l'ancienneté de la mesure et un statut (`à jour` / `muette` au-delà de 30 jours). C'est la table que lira le dashboard.
 - **Tests** : unicité du grain de chaque modèle (station, couple station + date ou station + mois), valeurs non nulles, intégrité entre faits et dimension (`relationships`), valeurs autorisées (`accepted_values`). Au 13/12/2026 : 13 modèles et 51 tests, tous au vert. `dbt build` construit et teste chaque modèle dans l'ordre, et ne reconstruit pas ce qui dépend d'un modèle en échec.
 
+### Orchestration (`flows/pipeline_quotidien.py`)
+- Un flow **Prefect** enchaîne les cinq étapes quotidiennes, chacune dans sa propre task : extraction des chroniques, chargement, extraction météo, chargement météo, puis `dbt build`. Chaque task lance le script correspondant avec `subprocess.run(..., check=True)` : si un script s'arrête en erreur, la task échoue et les étapes suivantes ne sont pas exécutées.
+- **Deux niveaux de relance** : `appeler_api` relance trois fois à 15 s d'intervalle (micro-coupures), et Prefect relance les tasks d'extraction deux fois à 10 min d'intervalle (pannes plus longues de l'API).
+- Le serveur Prefect local (`prefect server start`) conserve l'historique de chaque exécution : état, durée et logs de chaque étape. Un passage complet prend une dizaine de minutes, dont plus de la moitié pour les 64 appels à Hub'Eau.
+
 ### Journalisation
 - Module `logging` : chaque script écrit dans `logs/pipeline.log` (non versionné), avec horodatage et niveau.
 - `INFO` pour le déroulement normal, `WARNING` pour les anomalies non bloquantes (relance d'un appel API, station muette depuis plus de 30 jours), `ERROR` juste avant chaque arrêt, `DEBUG` pour le détail (pages, dernière date par station), activable au besoin.
@@ -128,6 +133,8 @@ raw_meteo ─> stg_meteo ─> int_meteo_mensuelle ─> int_meteo_cumul          
 
 **Une migration qui révèle une perte de données.** La première reconstruction de DuckDB depuis le brut a donné 93 lignes de moins que SQLite. La comparaison avec `EXCEPT` les a localisées : 48 stations, toutes entre le 18 et le 21/11. Ces mesures provenaient du premier passage incrémental, dont les fichiers (un par station à l'époque) avaient été supprimés lors du passage au fichier unique : elles n'existaient plus que dans la base, plus dans le brut. Elles ont été récupérées par un appel ponctuel à l'API, enregistré comme un fichier brut à part entière. Au passage, un test a montré que le paramètre `date_fin_mesure` de Hub'Eau **exclut** la date de fin, alors que `date_debut_mesure` l'inclut.
 
+**Un orchestrateur révèle une faille.** Le premier jour avec Prefect, le flow a été lancé deux fois. Les fichiers bruts ne portaient que la date du jour : le second passage a écrasé le premier, qui contenait seize jours de mesures. Les données étaient bien en base, mais plus dans le brut, et une reconstruction complète les aurait perdues. Correctifs : les fichiers sont désormais **horodatés** (`chroniques_incr_AAAA-MM-JJ_HHMMSS.json`) et le chargement prend le plus récent, en vérifiant qu'il date du jour. Les périodes perdues ont été réinterrogées et enregistrées en fichiers de rattrapage. Une première reconstruction a encore révélé 36 mesures manquantes, des 26 et 27/11 : certaines stations publient avec plusieurs jours de retard, et leur dernière date en base était antérieure à celle du rattrapage. Après un second rattrapage, la reconstruction depuis le seul brut redonne exactement la base (636 048 mesures, 279 040 jours de météo, `EXCEPT` vide). Principe retenu : la couche brute ne s'écrase jamais, on ne fait qu'y ajouter.
+
 **Pourquoi standardiser l'écart.** Au 29/11/2026, la nappe la plus basse en mètres est celle de Penchard (77), à 2,84 m sous sa normale de novembre. Mais cette nappe varie habituellement de plusieurs mètres : rapporté à sa variabilité, cet écart est banal, et elle sort du classement standardisé. À l'inverse, à Montchauvet (78), un écart de 13 cm seulement représente 1,8 écart-type, car la nappe y est très stable. Un écart en mètres ne se compare donc pas d'une station à l'autre, alors qu'un écart standardisé si.
 
 ### Seconde cible : Snowflake
@@ -135,7 +142,9 @@ Le même projet dbt s'exécute aussi dans **Snowflake**, l'entrepôt de données
 
 - **Chargement du brut** : les fichiers JSON sont déposés dans un *stage* interne, puis copiés par `COPY INTO` dans des tables à une colonne `VARIANT` (le JSON tel quel), avec le nom du fichier d'origine (`METADATA$FILENAME`). Le schéma `RAW` garde ce brut intact ; dbt construit ses modèles dans le schéma `ANALYTICS`.
 - **Un seul code dbt pour deux bases** : seule la couche staging s'adapte à la cible (`{% if target.type == 'snowflake' %}`). Côté Snowflake, elle extrait les champs du JSON (`v:code_bss::STRING`) et dédoublonne avec `QUALIFY ROW_NUMBER() OVER (PARTITION BY code_bss, date_mesure ORDER BY fichier DESC) = 1`. Le brut contient en effet 635 544 lignes (une mesure provisoire est republiée le lendemain), et Snowflake ne fait pas respecter les clés primaires. Les marts, eux, sont identiques sur les deux cibles.
-- **Résultat vérifié** : `dbt build --target snowflake` passe (7 modèles, 19 tests), et les deux cibles donnent les mêmes chiffres (635 236 mesures, 64 stations, mêmes écarts à la normale).
+- **La météo aussi** : Open-Meteo renvoie une ligne par station et par fichier, avec les dates et les valeurs rangées dans des listes parallèles. Côté Snowflake, `LATERAL FLATTEN` déplie la liste des dates et sa position (`index`) sert à lire la pluie et l'ET₀ du même jour (`v:daily.precipitation_sum[f.index]`). Le même `QUALIFY` retire le jour de chevauchement entre deux fichiers : 278 592 lignes brutes, 278 528 après dédoublonnage, comme dans DuckDB.
+- **Écrire du SQL portable** : `INTERVAL 2 MONTH` est accepté par DuckDB mais refusé par Snowflake ; la forme `INTERVAL '2 months'` fonctionne sur les deux et évite une branche par base.
+- **Résultat vérifié** : `dbt build --target snowflake` passe en entier (13 modèles, 51 tests, le 14/12/2026), et les deux cibles donnent les mêmes chiffres (635 236 mesures, 64 stations, mêmes écarts à la normale).
 - **Sécurité** : dbt se connecte avec un utilisateur technique dédié (`DBT_USER`, type `SERVICE`) authentifié par **paire de clés RSA** ; ni mot de passe ni clé dans le dépôt. Les objets appartiennent au rôle `SYSADMIN`, pas au super-administrateur.
 
 **Des nappes qui ont de la mémoire.** Pour chaque station, on a cherché quelle durée de pluie passée explique le mieux l'écart de la nappe à sa normale. Avec des fenêtres de 3, 6 et 12 mois, 51 stations sur 64 réagissaient d'abord aux 12 derniers mois, mais 24 stations n'avaient qu'un lien faible avec la pluie (meilleure corrélation inférieure à 0,3), et leur corrélation montait encore à 12 mois. L'ajout d'une fenêtre de **24 mois** a divisé par deux ces liens faibles (de 24 à 12) : **35 stations réagissent d'abord à la pluie des deux dernières années**, 20 à celle de la dernière année, et seulement 9 à des durées de 3 ou 6 mois. Les nappes d'Île-de-France (craie, calcaires de Champigny et de Beauce) sont donc majoritairement très inertielles. Les 12 stations restantes, dont 7 au maximum de 24 mois, sont soit plus lentes encore, soit influencées par autre chose que la pluie (pompages, cours d'eau).
@@ -161,7 +170,7 @@ Les étapes dépendent les unes des autres : la liste des stations suivies vient
 
 Puis les transformations et les tests : `cd eau_dbt` puis `dbt build` (la connexion à la base se règle dans `~/.dbt/profiles.yml`, avec `path: ../data/eau_secheresse.duckdb`). Pour Snowflake : `dbt build --target snowflake`, avec une cible `snowflake` dans le même `profiles.yml` (compte, `DBT_USER`, `private_key_path`, rôle, warehouse, base `EAU_SECHERESSE`, schéma `ANALYTICS`).
 
-Cet enchaînement sera confié à un orchestrateur (Prefect) en semaine 4.
+Au quotidien, tout cet enchaînement est lancé par le flow Prefect : `python flows/pipeline_quotidien.py`, depuis la racine du projet.
 
 ## Choix techniques
 
@@ -185,7 +194,8 @@ Cet enchaînement sera confié à un orchestrateur (Prefect) en semaine 4.
 - La météo est celle de la maille de grille Open-Meteo qui contient la station (réanalyse sur des mailles de plusieurs kilomètres), pas une mesure sur le site même.
 - La fenêtre la plus longue est de 24 mois : une station dont la réaction est plus lente encore y est rangée aussi. Aller plus loin demanderait un historique météo antérieur à 2015, car chaque mois de fenêtre en plus retire un mois de comparaison.
 - Les normales sont calculées sur toute la durée de chaque série (jusqu'à 1892 pour une station) : une période de référence fixe, par exemple 1991-2020, rendrait les stations plus comparables entre elles.
-- Prochaines étapes : orchestration Prefect, puis clustering KMeans des stations sur leurs corrélations aux quatre durées.
+- Le flow Prefect tourne sur le poste local : il ne s'exécute que si l'ordinateur est allumé. L'extraction repartant de la dernière date en base, un passage manqué est rattrapé au suivant.
+- Prochaines étapes : planification quotidienne du flow, puis clustering KMeans des stations sur leurs corrélations aux quatre durées.
 
 ## Sources
 

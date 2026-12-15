@@ -1,6 +1,9 @@
 from prefect import flow, task
 import subprocess
 import sys
+from prefect.schedules import Cron
+import os
+
 
 
 @task(retries=2, retry_delay_seconds=600)
@@ -23,7 +26,9 @@ def load_meteo():
 
 @task
 def dbt_build():
-    subprocess.run(["dbt", "build"], cwd="eau_dbt", check=True)
+    chemin = os.path.dirname(sys.executable)
+    chemin_complet = os.path.join(chemin, "dbt")
+    subprocess.run([chemin_complet, "build"], cwd="eau_dbt", check=True)
 
 
 @flow(log_prints=True)
@@ -35,4 +40,7 @@ def pipeline_quotidien():
     dbt_build()
 
 if __name__ == "__main__":
-    pipeline_quotidien()
+    pipeline_quotidien.serve(
+    name="pipeline-quotidien",
+    schedule=Cron("0 9 * * *", timezone="Europe/Paris"),
+)
