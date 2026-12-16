@@ -30,7 +30,7 @@ Principe **ELT** : on stocke d'abord la donnée **brute**, telle que l'API la re
 | 1. Exploration de l'API, extraction et chargement brut | ✅ terminé (22/11/2026) |
 | 2. Ingestion fiable et incrémentale, migration vers DuckDB | ✅ terminé (28/11/2026) |
 | 3. Transformations dbt (staging, faits/dimensions, tests), cible Snowflake | ✅ terminé (01/12/2026) |
-| 4. Croisement avec la météo (Open-Meteo), orchestration Prefect | 🔄 en cours (lien pluie-nappes calculé dans dbt le 13/12 ; pipeline orchestré par Prefect le 14/12 ; reste la planification et le clustering) |
+| 4. Croisement avec la météo (Open-Meteo), orchestration Prefect | 🔄 en cours (lien pluie-nappes calculé dans dbt le 13/12 ; pipeline orchestré par Prefect le 14/12, planifié chaque jour à 9 h le 15/12 ; clustering KMeans des stations le 16/12 ; reste son intégration dans dbt) |
 | 5. Dashboard Streamlit | ⏳ à venir |
 
 ## Les données en chiffres (au 28/11/2026)
@@ -116,7 +116,14 @@ raw_meteo ─> stg_meteo ─> int_meteo_mensuelle ─> int_meteo_cumul          
 ### Orchestration (`flows/pipeline_quotidien.py`)
 - Un flow **Prefect** enchaîne les cinq étapes quotidiennes, chacune dans sa propre task : extraction des chroniques, chargement, extraction météo, chargement météo, puis `dbt build`. Chaque task lance le script correspondant avec `subprocess.run(..., check=True)` : si un script s'arrête en erreur, la task échoue et les étapes suivantes ne sont pas exécutées.
 - **Deux niveaux de relance** : `appeler_api` relance trois fois à 15 s d'intervalle (micro-coupures), et Prefect relance les tasks d'extraction deux fois à 10 min d'intervalle (pannes plus longues de l'API).
+- **Planification** : le flow est servi par `.serve()` avec un déploiement `pipeline-quotidien` planifié par `Cron("0 9 * * *", timezone="Europe/Paris")`, soit tous les jours à 9 h, heure de Paris (Prefect raisonne en UTC par défaut). Le chemin de `dbt` est construit à partir de `sys.executable` pour toujours utiliser celui de l'environnement virtuel.
 - Le serveur Prefect local (`prefect server start`) conserve l'historique de chaque exécution : état, durée et logs de chaque étape. Un passage complet prend une dizaine de minutes, dont plus de la moitié pour les 64 appels à Hub'Eau.
+
+### Clustering des stations (`src/clustering_choix_k.py`, `src/clustering.py`)
+- **KMeans** (scikit-learn) sur le profil de réponse à la pluie de chaque station : ses quatre corrélations `corr_3m`, `corr_6m`, `corr_12m`, `corr_24m`, lues dans `fct_correlation_pluie_nappe`. Pas de standardisation : les quatre variables sont des corrélations, de même unité et de dispersion voisine (écarts-types de 0,25 à 0,33).
+- `meilleure_duree` est volontairement **laissée hors du modèle** : elle est calculée à partir des corrélations, et elle sert ensuite à vérifier le résultat.
+- **Choix de k = 3** : méthode du coude (l'inertie s'aplatit après 3-4 groupes) et score de silhouette (0,48 à k = 2, 0,43 à k = 3, 0,39 à k = 4). k = 3 est le meilleur compromis entre ces deux critères, et il s'interprète bien. `random_state` et `n_init=10` sont fixés pour la reproductibilité.
+- Le résultat (`code_bss`, `cluster`, `profil`) est écrit dans la table DuckDB `ml_clusters_stations`, avec un contrôle du nombre de lignes.
 
 ### Journalisation
 - Module `logging` : chaque script écrit dans `logs/pipeline.log` (non versionné), avec horodatage et niveau.
@@ -134,6 +141,16 @@ raw_meteo ─> stg_meteo ─> int_meteo_mensuelle ─> int_meteo_cumul          
 **Une migration qui révèle une perte de données.** La première reconstruction de DuckDB depuis le brut a donné 93 lignes de moins que SQLite. La comparaison avec `EXCEPT` les a localisées : 48 stations, toutes entre le 18 et le 21/11. Ces mesures provenaient du premier passage incrémental, dont les fichiers (un par station à l'époque) avaient été supprimés lors du passage au fichier unique : elles n'existaient plus que dans la base, plus dans le brut. Elles ont été récupérées par un appel ponctuel à l'API, enregistré comme un fichier brut à part entière. Au passage, un test a montré que le paramètre `date_fin_mesure` de Hub'Eau **exclut** la date de fin, alors que `date_debut_mesure` l'inclut.
 
 **Un orchestrateur révèle une faille.** Le premier jour avec Prefect, le flow a été lancé deux fois. Les fichiers bruts ne portaient que la date du jour : le second passage a écrasé le premier, qui contenait seize jours de mesures. Les données étaient bien en base, mais plus dans le brut, et une reconstruction complète les aurait perdues. Correctifs : les fichiers sont désormais **horodatés** (`chroniques_incr_AAAA-MM-JJ_HHMMSS.json`) et le chargement prend le plus récent, en vérifiant qu'il date du jour. Les périodes perdues ont été réinterrogées et enregistrées en fichiers de rattrapage. Une première reconstruction a encore révélé 36 mesures manquantes, des 26 et 27/11 : certaines stations publient avec plusieurs jours de retard, et leur dernière date en base était antérieure à celle du rattrapage. Après un second rattrapage, la reconstruction depuis le seul brut redonne exactement la base (636 048 mesures, 279 040 jours de météo, `EXCEPT` vide). Principe retenu : la couche brute ne s'écrase jamais, on ne fait qu'y ajouter.
+
+**Trois familles de nappes.** Le clustering sépare les 64 stations en trois profils :
+
+| Profil | Stations | Corrélation moyenne 3 / 6 / 12 / 24 mois | Lecture |
+|---|---|---|---|
+| Réactives | 25 | 0,35 / 0,50 / 0,60 / 0,51 | répondent dès quelques mois, culminent à un an |
+| Inertielles | 27 | -0,03 / 0,09 / 0,34 / 0,59 | aucune réaction à court terme, mémoire de deux ans ou plus |
+| Peu liées à la pluie | 12 | -0,19 / -0,22 / -0,19 / -0,04 | négatives partout : nappes captives, pompages ou échanges avec une rivière, à creuser |
+
+Le groupe « peu liées à la pluie » contient **exactement les 12 stations** que le seuil de corrélation (< 0,3) avait repérées, alors que KMeans ne connaît pas ce seuil : les deux méthodes se confirment. Le tableau croisé avec `meilleure_duree` montre aussi ce que le clustering apporte en plus d'une règle simple. Quatre stations dont la meilleure durée est de 24 mois sont classées parmi les réactives : leur corrélation est déjà forte à court terme, et c'est la forme complète de la réponse qui compte.
 
 **Pourquoi standardiser l'écart.** Au 29/11/2026, la nappe la plus basse en mètres est celle de Penchard (77), à 2,84 m sous sa normale de novembre. Mais cette nappe varie habituellement de plusieurs mètres : rapporté à sa variabilité, cet écart est banal, et elle sort du classement standardisé. À l'inverse, à Montchauvet (78), un écart de 13 cm seulement représente 1,8 écart-type, car la nappe y est très stable. Un écart en mètres ne se compare donc pas d'une station à l'autre, alors qu'un écart standardisé si.
 
@@ -170,7 +187,7 @@ Les étapes dépendent les unes des autres : la liste des stations suivies vient
 
 Puis les transformations et les tests : `cd eau_dbt` puis `dbt build` (la connexion à la base se règle dans `~/.dbt/profiles.yml`, avec `path: ../data/eau_secheresse.duckdb`). Pour Snowflake : `dbt build --target snowflake`, avec une cible `snowflake` dans le même `profiles.yml` (compte, `DBT_USER`, `private_key_path`, rôle, warehouse, base `EAU_SECHERESSE`, schéma `ANALYTICS`).
 
-Au quotidien, tout cet enchaînement est lancé par le flow Prefect : `python flows/pipeline_quotidien.py`, depuis la racine du projet.
+Au quotidien, tout cet enchaînement est lancé par Prefect : `prefect server start` dans un premier terminal, puis `python flows/pipeline_quotidien.py` depuis la racine du projet dans un second. Ce script reste ouvert et déclenche le flow chaque jour à 9 h ; le bouton **Run → Quick run** de l'onglet Deployments le lance à la demande.
 
 ## Choix techniques
 
@@ -194,8 +211,9 @@ Au quotidien, tout cet enchaînement est lancé par le flow Prefect : `python fl
 - La météo est celle de la maille de grille Open-Meteo qui contient la station (réanalyse sur des mailles de plusieurs kilomètres), pas une mesure sur le site même.
 - La fenêtre la plus longue est de 24 mois : une station dont la réaction est plus lente encore y est rangée aussi. Aller plus loin demanderait un historique météo antérieur à 2015, car chaque mois de fenêtre en plus retire un mois de comparaison.
 - Les normales sont calculées sur toute la durée de chaque série (jusqu'à 1892 pour une station) : une période de référence fixe, par exemple 1991-2020, rendrait les stations plus comparables entre elles.
-- Le flow Prefect tourne sur le poste local : il ne s'exécute que si l'ordinateur est allumé. L'extraction repartant de la dernière date en base, un passage manqué est rattrapé au suivant.
-- Prochaines étapes : planification quotidienne du flow, puis clustering KMeans des stations sur leurs corrélations aux quatre durées.
+- Le flow Prefect tourne sur le poste local : il ne s'exécute que si l'ordinateur est allumé et que les deux terminaux (serveur Prefect et `.serve`) sont ouverts ; après un redémarrage, il faut les relancer. L'extraction repartant de la dernière date en base, un passage manqué est rattrapé au suivant.
+- Les numéros de clusters de KMeans sont arbitraires : les noms de profils sont associés aux numéros, qui restent stables tant que les données ne changent pas (`random_state` fixé). Pour un clustering relancé chaque jour, il faudra nommer les groupes d'après leur profil moyen.
+- Prochaines étapes : brancher `ml_clusters_stations` dans dbt (source et mart), puis le cloud GCP (semaine 5) et la restitution (semaine 6).
 
 ## Sources
 
