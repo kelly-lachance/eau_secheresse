@@ -88,8 +88,28 @@ models:
             arguments:
               values: [3, 6, 12, 24]
               quote: false
-              
-
+  
+  - name: fct_profils_stations
+    columns:
+      - name: code_bss
+        data_tests: 
+          - not_null
+          - unique
+      - name: meilleure_duree
+        data_tests:
+        - accepted_values:
+            arguments:
+              values: [3, 6, 12, 24]
+              quote: false
+      - name: profil
+        data_tests: 
+          - not_null
+      - name: longitude
+        data_tests: 
+          - not_null
+      - name: latitude
+        data_tests: 
+          - not_null
 
 
 

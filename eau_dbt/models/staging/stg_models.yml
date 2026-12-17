@@ -39,3 +39,21 @@ models:
       - name: et0_mm
         data_tests:
           - not_null
+
+  - name: stg_clusters_stations
+    columns:
+      - name: code_bss
+        data_tests:
+          - not_null
+          - unique
+      - name: cluster
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [0, 1, 2]
+                quote: false
+      - name: profil
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["réactives", "peu liées à la pluie", "inertielles"]

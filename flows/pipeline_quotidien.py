@@ -25,11 +25,15 @@ def load_meteo():
     subprocess.run([sys.executable, "src/load_meteo.py"], check=True)
 
 @task
-def dbt_build():
+def dbt_build(option):
     chemin = os.path.dirname(sys.executable)
     chemin_complet = os.path.join(chemin, "dbt")
-    subprocess.run([chemin_complet, "build"], cwd="eau_dbt", check=True)
+    subprocess.run([chemin_complet, "build"] + option , cwd="eau_dbt", check=True)
+   
 
+@task
+def clustering():
+    subprocess.run([sys.executable, "src/clustering.py"], check=True)
 
 @flow(log_prints=True)
 def pipeline_quotidien():
@@ -37,7 +41,10 @@ def pipeline_quotidien():
     load_chroniques()
     extraire_meteo()
     load_meteo()
-    dbt_build()
+    dbt_build(["--exclude", "source:ml+"])
+    clustering()
+    dbt_build(["--select", "source:ml+"])
+
 
 if __name__ == "__main__":
     pipeline_quotidien.serve(

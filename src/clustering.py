@@ -2,7 +2,7 @@ import duckdb
 import logging
 from sklearn.cluster import KMeans
 import pandas as pd
-
+from sklearn.metrics import silhouette_score
 
 logging.basicConfig(
      filename="logs/pipeline.log",
@@ -28,17 +28,44 @@ print("Nombre de station")
 print(df["cluster"].value_counts())
 print(" ")
 print("Moyenne des clusters")
-print(df.groupby("cluster")[X.columns].mean())
+moyennes_clusters = df.groupby("cluster")[X.columns].mean()
+moyennes_clusters["moyenne"] = moyennes_clusters.mean(axis = 1)
+print(moyennes_clusters)
 print(pd.crosstab(df["cluster"], df["meilleure_duree"]))
 
+# Logique de nommage dynamique
+noms = {}
+peu_liee_id = moyennes_clusters["moyenne"].idxmin()
+noms[peu_liee_id] = "peu liées à la pluie"
 
-noms = {
-    0: "réactives",
-    1: "peu liées à la pluie",
-    2: "inertielles",
-}
+# Parmi les restants, celui qui a la plus forte corr_3m est « réactives »
+restants = moyennes_clusters.drop(peu_liee_id)
+reactive_id = restants["corr_3m"].idxmax()
+noms[reactive_id] = "réactives"
+
+#le dernier est « inertielles
+inertielle_id = restants.drop(reactive_id).index[0]
+noms[inertielle_id] = "inertielles"
+
 df["profil"] = df["cluster"].map(noms)
 
+logging.info(f"Nommage des clusters : {noms}")
+
+#garde_fous sur la représentativité des clusters
+if moyennes_clusters.loc[peu_liee_id, "moyenne"] > 0.3:
+    message = f"Garde-fou 1 : le groupe 'peu liées' a une corrélation moyenne de {moyennes_clusters.loc[peu_liee_id, 'moyenne']:.2f} (attendu < 0,3)"
+    logging.error(message)
+    raise ValueError(message)
+ecart_inertielle_id = moyennes_clusters.loc[inertielle_id, "corr_24m"] - moyennes_clusters.loc[inertielle_id, "corr_3m"]
+ecart_reactive_id = moyennes_clusters.loc[reactive_id, "corr_24m"] - moyennes_clusters.loc[reactive_id, "corr_3m"]
+if ecart_inertielle_id < ecart_reactive_id:
+    message = f"Garde-fou 2: écart 24m - 3m groupe inertielle = {ecart_inertielle_id:.2f} < écart 24m - 3m groupe réactive = {ecart_reactive_id:.2f}"
+    logging.error(message)
+    raise ValueError(message)
+
+logging.info (f"Silhouette du modele : {silhouette_score(X, modele.labels_):.2f}")
+
+#On charge les informations dans la base ml_cluster_stations en local
 con.sql("""CREATE OR REPLACE TABLE ml_clusters_stations AS SELECT code_bss, cluster, profil FROM df""")
 con.execute("SELECT COUNT(*) FROM ml_clusters_stations")
 compteur = con.fetchone()[0]
