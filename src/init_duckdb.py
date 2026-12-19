@@ -91,3 +91,4 @@ compteur_apres = con.fetchone()
 ajoutee = compteur_apres[0] - compteur_avant[0]
 logging.info(f"Nouvelles données météo chargées : {ajoutee} sur un total de {compteur_apres[0]}")
 
+con.close()

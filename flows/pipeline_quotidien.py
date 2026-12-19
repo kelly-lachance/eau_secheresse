@@ -3,7 +3,7 @@ import subprocess
 import sys
 from prefect.schedules import Cron
 import os
-
+import shutil
 
 
 @task(retries=2, retry_delay_seconds=600)
@@ -35,6 +35,18 @@ def dbt_build(option):
 def clustering():
     subprocess.run([sys.executable, "src/clustering.py"], check=True)
 
+@task
+def exporter_parquet():
+    subprocess.run([sys.executable, "src/export_parquet.py"], check=True)
+
+@task
+def envoyer_lake():
+    chemin = shutil.which("gcloud")
+    if chemin is None:
+        raise FileNotFoundError("gcloud introuvable dans le PATH")
+    subprocess.run([chemin, "storage", "rsync", "data/lake", "gs://eau-secheresse-99/lake", "--recursive", "--delete-unmatched-destination-objects"], check=True)
+   
+
 @flow(log_prints=True)
 def pipeline_quotidien():
     extraire_chroniques()
@@ -44,6 +56,8 @@ def pipeline_quotidien():
     dbt_build(["--exclude", "source:ml+"])
     clustering()
     dbt_build(["--select", "source:ml+"])
+    exporter_parquet()
+    envoyer_lake()
 
 
 if __name__ == "__main__":
