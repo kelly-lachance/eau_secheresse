@@ -10,7 +10,7 @@ models:
   - name: fct_niveaux_journaliers
     data_tests: 
       - unique:
-          column_name: "code_bss || '|' || CAST(date_mesure AS VARCHAR)"
+          column_name: "code_bss || '|' || CAST(date_mesure AS STRING)"
     columns:
       - name: code_bss
         data_tests: 
@@ -23,7 +23,7 @@ models:
   - name: fct_ecart_normale
     data_tests: 
       - unique:
-          column_name: "code_bss || '|' || CAST(date_mesure AS VARCHAR)"
+          column_name: "code_bss || '|' || CAST(date_mesure AS STRING)"
     columns:
       - name: code_bss
         data_tests: 
@@ -35,7 +35,7 @@ models:
   - name: fct_niveaux_mensuels
     data_tests: 
       - unique:
-          column_name: "code_bss || '|' || CAST(mois AS VARCHAR)"
+          column_name: "code_bss || '|' || CAST(mois AS STRING)"
     columns:
       - name: code_bss
         data_tests: 

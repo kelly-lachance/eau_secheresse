@@ -1,14 +1,14 @@
 version: 2
 sources:
   - name: brut
-    schema: "{{ 'RAW' if target.type == 'snowflake' else 'main' }}"
+    schema: "{{ 'RAW' if target.type == 'snowflake' else ('eau_secheresse' if target.type == 'bigquery' else 'main') }}"
     tables: 
       - name: raw_stations
-        identifier: "{{ 'RAW_STATIONS_JSON' if target.type == 'snowflake' else 'raw_stations'}}"
+        identifier: "{{ 'RAW_STATIONS_JSON' if target.type == 'snowflake' else ('stations' if target.type =='bigquery' else 'raw_stations')}}"
       - name: raw_chroniques
-        identifier: "{{ 'RAW_CHRONIQUES_JSON' if target.type == 'snowflake' else 'raw_chroniques'}}"
+        identifier: "{{ 'RAW_CHRONIQUES_JSON' if target.type == 'snowflake' else ('chroniques' if target.type =='bigquery' else 'raw_chroniques')}}"
       - name: raw_meteo
-        identifier: "{{ 'RAW_METEO_JSON' if target.type == 'snowflake' else 'raw_meteo'}}"
+        identifier: "{{ 'RAW_METEO_JSON' if target.type == 'snowflake' else ('meteo' if target.type =='bigquery' else 'raw_meteo')}}"
   - name: ml
     schema: "{{ 'RAW' if target.type == 'snowflake' else 'main' }}"
     tables: 

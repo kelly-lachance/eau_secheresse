@@ -1,6 +1,6 @@
 # Eau & sécheresse : suivi des nappes phréatiques d'Île-de-France
 
-Pipeline de données **ELT** qui collecte chaque jour le niveau des nappes phréatiques franciliennes depuis l'API publique **Hub'Eau**. Il les historise dans une base locale **DuckDB**, les transforme avec **dbt** en indicateurs de sécheresse, et le même projet dbt tourne aussi dans l'entrepôt cloud **Snowflake**. Un dashboard viendra ensuite.
+Pipeline de données **ELT** qui collecte chaque jour le niveau des nappes phréatiques franciliennes depuis l'API publique **Hub'Eau**. Il les historise dans une base locale **DuckDB**, les transforme avec **dbt** en indicateurs de sécheresse, et le même projet dbt tourne aussi dans l'entrepôt cloud **Snowflake**. Chaque jour, les tables brutes sont aussi exportées en **Parquet** dans un data lake **Google Cloud Storage**, lisible depuis **BigQuery**, où le même projet dbt tourne aussi. Un dashboard viendra ensuite.
 
 > Projet personnel de data engineering, construit pas à pas. Ingénieure agronome de formation, j'ai choisi un sujet où la donnée sert directement un enjeu agricole et environnemental : la disponibilité de l'eau souterraine.
 
@@ -16,9 +16,10 @@ Les nappes phréatiques alimentent l'irrigation, l'eau potable et les cours d'ea
 API Hub'Eau (piézométrie) ─┐
                            ├─> Python (extract + load) ─> DuckDB
 API Open-Meteo (pluie)  ───┘          │                       │
-   (à venir)                          │              dbt : staging -> marts + tests
+                                      │              dbt : staging -> marts + tests
                     orchestration Prefect (quotidienne)       │   (DuckDB local + Snowflake)
-                                                     dashboard Streamlit
+                         │                    dashboard (Power BI ou Streamlit)
+                         └─> export Parquet ─> Cloud Storage (data lake) ─> BigQuery (tables externes)
 ```
 
 Principe **ELT** : on stocke d'abord la donnée **brute**, telle que l'API la renvoie (fichiers JSON puis tables `raw_*`), et on ne la transforme qu'ensuite. Si une règle de calcul change, il suffit de rejouer la transformation sans réinterroger l'API.
@@ -30,8 +31,9 @@ Principe **ELT** : on stocke d'abord la donnée **brute**, telle que l'API la re
 | 1. Exploration de l'API, extraction et chargement brut | ✅ terminé (22/11/2026) |
 | 2. Ingestion fiable et incrémentale, migration vers DuckDB | ✅ terminé (28/11/2026) |
 | 3. Transformations dbt (staging, faits/dimensions, tests), cible Snowflake | ✅ terminé (01/12/2026) |
-| 4. Croisement avec la météo (Open-Meteo), orchestration Prefect | ⏳ à venir |
-| 5. Dashboard Streamlit | ⏳ à venir |
+| 4. Croisement avec la météo (Open-Meteo), orchestration Prefect, clustering KMeans | ✅ terminé (17/12/2026) |
+| 5. Cloud : data lake sur GCP (Cloud Storage, Parquet), dbt sur BigQuery | ✅ terminé (20/12/2026) |
+| 6. Restitution (Power BI ou Streamlit) et finalisation | ⏳ à venir |
 
 ## Les données en chiffres (au 28/11/2026)
 
@@ -75,11 +77,17 @@ Paris et la petite couronne comptent beaucoup de stations, mais presque aucune n
 - Le script s'arrête en erreur si le fichier du jour est absent. Il signale ensuite en `WARNING` les stations sans mesure depuis plus de 30 jours (16 au 28/11).
 - **Validé en conditions réelles** : sous SQLite le 24/11/2026 (ce premier passage a révélé 15 doublons, corrigés, voir ci-dessous), puis sous DuckDB le 28/11/2026 (181 mesures reçues, 117 ajoutées, 64 remplacées ; une relance automatique de l'API a réussi à la 3e tentative).
 
+### Météo (`src/extract_meteo.py`, `src/load_meteo.py`)
+- **Pluie et évapotranspiration de référence (ET₀)** journalières, depuis l'API historique **Open-Meteo**, aux coordonnées de chacune des 64 stations, depuis le 01/01/2015 : un an de marge avant les mesures de nappe, car la pluie met des mois à atteindre une nappe inertielle.
+- **Format différent de Hub'Eau** : l'API renvoie les données en colonnes (une liste par variable). Le chargement les remet en lignes avec `UNNEST` en SQL, dans `raw_meteo` (clé : station + date).
+- **Incrémental** : chaque station repart de sa dernière date déjà chargée, avec une semaine de décalage sur aujourd'hui (l'archive météo est publiée avec quelques jours de retard). Le premier passage a récupéré 278 208 jours, le suivant 384 (dont 64 remplacés), en moins de 2 minutes au lieu de 16.
+- **Contrôles** : nombre de stations interrogées, aucune station sans données, nombre de jours reçus comparé au nombre attendu (jours × stations), comptage reçues / ajoutées en base. Un second chargement du même fichier n'ajoute aucune ligne (idempotence vérifiée).
+
 ### Migration vers DuckDB (`src/init_duckdb.py`)
 - Reconstruction complète de la base DuckDB **à partir des seuls fichiers bruts**, sans réinterroger l'API : `read_json_auto` lit les fichiers JSON directement en SQL.
 - Les fichiers de mesures sont chargés **un par un, dans l'ordre chronologique** (historique, puis incrémentaux triés par date) : avec `INSERT OR REPLACE`, la dernière version chargée d'une mesure gagne, donc une correction ne peut jamais être écrasée par une version provisoire plus ancienne.
 - **Migration vérifiée** en comparant les deux bases avec `EXCEPT` (DuckDB lit la base SQLite via `ATTACH`) : mêmes 635 105 couples (station, date), zéro écart.
-- Ce script sert désormais de **full refresh** (reconstruction en cas de base corrompue ou de changement de schéma), à côté du chargement incrémental quotidien.
+- Ce script sert désormais de **full refresh** (reconstruction en cas de base corrompue ou de changement de schéma), à côté du chargement incrémental quotidien. Il supprime puis recrée les trois tables brutes (stations, mesures, météo) : le 07/12/2026, il a reconstruit 6 471 stations, 635 236 mesures et 278 528 jours de météo à l'identique, uniquement depuis `data/brut/`.
 - Tout le pipeline quotidien (`extract_chroniques.py` et `load.py`) lit et écrit désormais dans DuckDB ; SQLite n'est plus utilisé.
 
 ### Transformations dbt (`eau_dbt/`)
@@ -88,17 +96,39 @@ Le **T** de l'ELT : des modèles SQL versionnés, que dbt exécute dans DuckDB d
 ![Graphe des modèles dbt (dbt docs)](docs/dbt_lineage.png)
 
 ```
-raw_stations ──> stg_stations ──> dim_stations ─────────────────────┐
-raw_chroniques ─> stg_chroniques ─> fct_niveaux_journaliers ─> normales_mensuelles
-                                         │                           │
-                                         └──────> fct_ecart_normale <┘ ──> etat_actuel_nappes
+raw_stations ──> stg_stations ──> dim_stations ──────────────────────────────┐
+raw_chroniques ─> stg_chroniques ─> fct_niveaux_journaliers ─> int_normales_mensuelles
+                                         │                                    │
+                                         └─────────> fct_ecart_normale <──────┘ ──> etat_actuel_nappes
+                                                           │
+                                                   fct_niveaux_mensuels ──┐
+raw_meteo ─> stg_meteo ─> int_meteo_mensuelle ─> int_meteo_cumul           ├─> fct_correlation_pluie_nappe
+                                                   ─> int_meteo_anomalie ──┘
 ```
 
-- **Staging** (`stg_*`, vues) : une vue par table brute, avec des noms de colonnes explicites et leur unité (`niveau_ngf_m`, `profondeur_m`).
+- **Trois couches**, matérialisées par dossier dans `dbt_project.yml` : `staging` et `intermediate` en vues, `marts` en tables.
+- **Staging** (`stg_*`, vues) : une vue par table brute, avec des noms de colonnes explicites et leur unité (`niveau_ngf_m`, `profondeur_m`, `pluie_efficace_mm`). `stg_meteo` calcule la **pluie efficace** du jour : pluie moins évapotranspiration, c'est-à-dire l'eau qui peut réellement s'infiltrer.
 - **Modèle en étoile** (tables) : `dim_stations`, une ligne par station suivie (commune, département, coordonnées, altitude), porte la règle de sélection des 64 stations ; `fct_niveaux_journaliers`, une ligne par station et par jour, ne garde que les stations de la dimension. Une station qui sort du filtre disparaît donc automatiquement des tables finales.
-- **Indicateur de sécheresse** : `normales_mensuelles` calcule, pour chaque station et chaque mois, le niveau moyen et l'écart-type sur les années complètes passées ; `fct_ecart_normale` compare chaque mesure à la normale de son mois, en mètres (`ecart_m`) et en **écart standardisé** (`ecart_standardise`, écart divisé par l'écart-type), sur le principe de l'indicateur piézométrique standardisé (IPS) du BRGM.
+- **Indicateur de sécheresse** : `int_normales_mensuelles` calcule, pour chaque station et chaque mois, le niveau moyen et l'écart-type sur les années complètes passées ; `fct_ecart_normale` compare chaque mesure à la normale de son mois, en mètres (`ecart_m`) et en **écart standardisé** (`ecart_standardise`, écart divisé par l'écart-type), sur le principe de l'indicateur piézométrique standardisé (IPS) du BRGM.
+- **Pluie et nappes** (couche `intermediate`) : `int_meteo_mensuelle` agrège la pluie efficace par mois ; `int_meteo_cumul` calcule des **cumuls glissants sur 3, 6, 12 et 24 mois** par fonctions de fenêtrage (`SUM() OVER (PARTITION BY station ORDER BY mois RANGE BETWEEN INTERVAL n MONTH PRECEDING AND CURRENT ROW)`), laissés à NULL tant que la fenêtre est incomplète ; `int_meteo_anomalie` les **désaisonnalise** en retirant la moyenne du même mois calendaire pour la station.
+- **`fct_correlation_pluie_nappe`** : une ligne par station, avec la corrélation entre l'écart mensuel de la nappe à sa normale (`fct_niveaux_mensuels`) et l'anomalie de pluie efficace sur chaque durée (`CORR`), la meilleure corrélation (`GREATEST`) et la durée correspondante. C'est la base du futur clustering des stations.
 - **`etat_actuel_nappes`** : une ligne par station avec sa dernière mesure, son écart à la normale, l'ancienneté de la mesure et un statut (`à jour` / `muette` au-delà de 30 jours). C'est la table que lira le dashboard.
-- **Tests** : unicité du grain de chaque modèle (station, ou couple station + date), valeurs non nulles, intégrité entre faits et dimension (`relationships`). `dbt build` construit et teste chaque modèle dans l'ordre, et ne reconstruit pas ce qui dépend d'un modèle en échec.
+- **Tests** : unicité du grain de chaque modèle (station, couple station + date ou station + mois), valeurs non nulles, intégrité entre faits et dimension (`relationships`), valeurs autorisées (`accepted_values`). Au 13/12/2026 : 13 modèles et 51 tests, tous au vert. `dbt build` construit et teste chaque modèle dans l'ordre, et ne reconstruit pas ce qui dépend d'un modèle en échec.
+
+### Orchestration (`flows/pipeline_quotidien.py`)
+- Un flow **Prefect** enchaîne neuf étapes quotidiennes, chacune dans sa propre task : extraction des chroniques, chargement, extraction météo, chargement météo, `dbt build --exclude source:ml+`, clustering, `dbt build --select source:ml+`, export Parquet, puis envoi du lake vers Cloud Storage (`gcloud storage rsync`). Le clustering lit un mart dbt et dbt relit son résultat : on construit donc d'abord tout ce qui ne dépend pas du clustering, on relance le modèle, puis on reconstruit ce qui en dépend. Une même task `dbt_build` reçoit ses options en argument. Chaque task lance le script correspondant avec `subprocess.run(..., check=True)` : si un script s'arrête en erreur, la task échoue et les étapes suivantes ne sont pas exécutées.
+- **Deux niveaux de relance** : `appeler_api` relance trois fois à 15 s d'intervalle (micro-coupures), et Prefect relance les tasks d'extraction deux fois à 10 min d'intervalle (pannes plus longues de l'API).
+- **Planification** : le flow est servi par `.serve()` avec un déploiement `pipeline-quotidien` planifié par `Cron("0 9 * * *", timezone="Europe/Paris")`, soit tous les jours à 9 h, heure de Paris (Prefect raisonne en UTC par défaut). Le chemin de `dbt` est construit à partir de `sys.executable` pour toujours utiliser celui de l'environnement virtuel.
+- **Version Airflow** (`dags/pipeline_quotidien_airflow.py`) : le même pipeline écrit en DAG Airflow, avec des `BashOperator` enchaînés par `>>`, des relances sur les deux extractions, un fuseau donné par la `start_date` (`pendulum`) et `catchup=False`, puisque l'extraction incrémentale rattrape déjà les jours manqués. Ce DAG n'est pas exécuté (Airflow demande Linux, via WSL ou Docker) : il sert à comparer les deux orchestrateurs.
+- Le serveur Prefect local (`prefect server start`) conserve l'historique de chaque exécution : état, durée et logs de chaque étape. Un passage complet prend une dizaine de minutes, dont plus de la moitié pour les 64 appels à Hub'Eau.
+
+### Clustering des stations (`src/clustering_choix_k.py`, `src/clustering.py`)
+- **KMeans** (scikit-learn) sur le profil de réponse à la pluie de chaque station : ses quatre corrélations `corr_3m`, `corr_6m`, `corr_12m`, `corr_24m`, lues dans `fct_correlation_pluie_nappe`. Pas de standardisation : les quatre variables sont des corrélations, de même unité et de dispersion voisine (écarts-types de 0,25 à 0,33).
+- `meilleure_duree` est volontairement **laissée hors du modèle** : elle est calculée à partir des corrélations, et elle sert ensuite à vérifier le résultat.
+- **Choix de k = 3** : méthode du coude (l'inertie s'aplatit après 3-4 groupes) et score de silhouette (0,48 à k = 2, 0,43 à k = 3, 0,39 à k = 4). k = 3 est le meilleur compromis entre ces deux critères, et il s'interprète bien. `random_state` et `n_init=10` sont fixés pour la reproductibilité.
+- **Nommage d'après le profil, pas d'après le numéro** : le groupe dont la corrélation moyenne est la plus basse devient « peu liées à la pluie » ; parmi les deux autres, la plus forte corrélation à 3 mois désigne les « réactives » ; le dernier est « inertielles ».
+- **Garde-fous avant écriture** : le script s'arrête (et la tâche Prefect passe en échec) si le groupe « peu liées » dépasse 0,3 de corrélation moyenne, ou si l'écart `corr_24m - corr_3m` des inertielles n'est pas supérieur à celui des réactives. La table de la veille est alors conservée. Le score de silhouette de chaque passage est journalisé (référence : 0,43) pour repérer une dérive qui imposerait de revoir k.
+- Le résultat (`code_bss`, `cluster`, `profil`) est écrit dans la table DuckDB `ml_clusters_stations`, avec un contrôle du nombre de lignes. Pour dbt, c'est une source (`ml`), qui passe par `stg_clusters_stations` puis alimente le mart **`fct_profils_stations`** : une ligne par station avec commune, longitude, latitude, corrélations, meilleure durée et profil, prête pour une carte.
 
 ### Journalisation
 - Module `logging` : chaque script écrit dans `logs/pipeline.log` (non versionné), avec horodatage et niveau.
@@ -115,6 +145,20 @@ raw_chroniques ─> stg_chroniques ─> fct_niveaux_journaliers ─> normales_me
 
 **Une migration qui révèle une perte de données.** La première reconstruction de DuckDB depuis le brut a donné 93 lignes de moins que SQLite. La comparaison avec `EXCEPT` les a localisées : 48 stations, toutes entre le 18 et le 21/11. Ces mesures provenaient du premier passage incrémental, dont les fichiers (un par station à l'époque) avaient été supprimés lors du passage au fichier unique : elles n'existaient plus que dans la base, plus dans le brut. Elles ont été récupérées par un appel ponctuel à l'API, enregistré comme un fichier brut à part entière. Au passage, un test a montré que le paramètre `date_fin_mesure` de Hub'Eau **exclut** la date de fin, alors que `date_debut_mesure` l'inclut.
 
+**Un orchestrateur révèle une faille.** Le premier jour avec Prefect, le flow a été lancé deux fois. Les fichiers bruts ne portaient que la date du jour : le second passage a écrasé le premier, qui contenait seize jours de mesures. Les données étaient bien en base, mais plus dans le brut, et une reconstruction complète les aurait perdues. Correctifs : les fichiers sont désormais **horodatés** (`chroniques_incr_AAAA-MM-JJ_HHMMSS.json`) et le chargement prend le plus récent, en vérifiant qu'il date du jour. Les périodes perdues ont été réinterrogées et enregistrées en fichiers de rattrapage. Une première reconstruction a encore révélé 36 mesures manquantes, des 26 et 27/11 : certaines stations publient avec plusieurs jours de retard, et leur dernière date en base était antérieure à celle du rattrapage. Après un second rattrapage, la reconstruction depuis le seul brut redonne exactement la base (636 048 mesures, 279 040 jours de météo, `EXCEPT` vide). Principe retenu : la couche brute ne s'écrase jamais, on ne fait qu'y ajouter.
+
+**Trois familles de nappes.** Le clustering sépare les 64 stations en trois profils :
+
+| Profil | Stations | Corrélation moyenne 3 / 6 / 12 / 24 mois | Lecture |
+|---|---|---|---|
+| Réactives | 25 | 0,35 / 0,50 / 0,60 / 0,51 | répondent dès quelques mois, culminent à un an |
+| Inertielles | 27 | -0,03 / 0,09 / 0,34 / 0,59 | aucune réaction à court terme, mémoire de deux ans ou plus |
+| Peu liées à la pluie | 12 | -0,19 / -0,22 / -0,19 / -0,04 | négatives partout : nappes captives, pompages ou échanges avec une rivière, à creuser |
+
+Le groupe « peu liées à la pluie » contient **exactement les 12 stations** que le seuil de corrélation (< 0,3) avait repérées, alors que KMeans ne connaît pas ce seuil : les deux méthodes se confirment. Le tableau croisé avec `meilleure_duree` montre aussi ce que le clustering apporte en plus d'une règle simple. Quatre stations dont la meilleure durée est de 24 mois sont classées parmi les réactives : leur corrélation est déjà forte à court terme, et c'est la forme complète de la réponse qui compte.
+
+**Un modèle qui tourne, des tests qui passent, un résultat faux.** Le lendemain du premier clustering, le passage automatique de 9 h a ajouté une journée de données. Les corrélations ont bougé de quelques millièmes, et KMeans a échangé les numéros des groupes 0 et 2, malgré un `random_state` fixé. Les noms étaient associés aux numéros par un dictionnaire écrit à la main : les 27 nappes inertielles auraient été étiquetées « réactives », sans qu'aucun test dbt ne le voie, puisque les valeurs restaient dans la liste autorisée. Le nommage se fait désormais d'après le profil de chaque groupe, et des garde-fous vérifient que ces profils ont toujours le sens attendu.
+
 **Pourquoi standardiser l'écart.** Au 29/11/2026, la nappe la plus basse en mètres est celle de Penchard (77), à 2,84 m sous sa normale de novembre. Mais cette nappe varie habituellement de plusieurs mètres : rapporté à sa variabilité, cet écart est banal, et elle sort du classement standardisé. À l'inverse, à Montchauvet (78), un écart de 13 cm seulement représente 1,8 écart-type, car la nappe y est très stable. Un écart en mètres ne se compare donc pas d'une station à l'autre, alors qu'un écart standardisé si.
 
 ### Seconde cible : Snowflake
@@ -122,8 +166,20 @@ Le même projet dbt s'exécute aussi dans **Snowflake**, l'entrepôt de données
 
 - **Chargement du brut** : les fichiers JSON sont déposés dans un *stage* interne, puis copiés par `COPY INTO` dans des tables à une colonne `VARIANT` (le JSON tel quel), avec le nom du fichier d'origine (`METADATA$FILENAME`). Le schéma `RAW` garde ce brut intact ; dbt construit ses modèles dans le schéma `ANALYTICS`.
 - **Un seul code dbt pour deux bases** : seule la couche staging s'adapte à la cible (`{% if target.type == 'snowflake' %}`). Côté Snowflake, elle extrait les champs du JSON (`v:code_bss::STRING`) et dédoublonne avec `QUALIFY ROW_NUMBER() OVER (PARTITION BY code_bss, date_mesure ORDER BY fichier DESC) = 1`. Le brut contient en effet 635 544 lignes (une mesure provisoire est republiée le lendemain), et Snowflake ne fait pas respecter les clés primaires. Les marts, eux, sont identiques sur les deux cibles.
-- **Résultat vérifié** : `dbt build --target snowflake` passe (7 modèles, 19 tests), et les deux cibles donnent les mêmes chiffres (635 236 mesures, 64 stations, mêmes écarts à la normale).
+- **La météo aussi** : Open-Meteo renvoie une ligne par station et par fichier, avec les dates et les valeurs rangées dans des listes parallèles. Côté Snowflake, `LATERAL FLATTEN` déplie la liste des dates et sa position (`index`) sert à lire la pluie et l'ET₀ du même jour (`v:daily.precipitation_sum[f.index]`). Le même `QUALIFY` retire le jour de chevauchement entre deux fichiers : 278 592 lignes brutes, 278 528 après dédoublonnage, comme dans DuckDB.
+- **Écrire du SQL portable** : `INTERVAL 2 MONTH` est accepté par DuckDB mais refusé par Snowflake ; la forme `INTERVAL '2 months'` fonctionne sur les deux et évite une branche par base.
+- **Résultat vérifié** : `dbt build --target snowflake` passe en entier (13 modèles, 51 tests, le 14/12/2026), et les deux cibles donnent les mêmes chiffres (635 236 mesures, 64 stations, mêmes écarts à la normale).
 - **Sécurité** : dbt se connecte avec un utilisateur technique dédié (`DBT_USER`, type `SERVICE`) authentifié par **paire de clés RSA** ; ni mot de passe ni clé dans le dépôt. Les objets appartiennent au rôle `SYSADMIN`, pas au super-administrateur.
+
+### Data lake sur GCP (`src/export_parquet.py`)
+- **Export Parquet** : DuckDB écrit les trois tables brutes en Parquet avec `COPY ... (FORMAT parquet, PARTITION_BY (annee))`. Les chroniques et la météo sont rangées dans un dossier par année (`annee=2025/`, partitionnement de type Hive). Une fonction compare ensuite le nombre de lignes de chaque table avec celui relu dans les fichiers (`read_parquet`) et arrête le script en cas d'écart. Le lake pèse **7,2 Mo** pour 75 fichiers, contre 431 Mo de JSON bruts : environ 60 fois moins.
+- **Envoi dans Cloud Storage** : `gcloud storage rsync --recursive --delete-unmatched-destination-objects` synchronise le dossier local avec le bucket. Seuls les fichiers modifiés sont envoyés, et un fichier supprimé en local l'est aussi dans le bucket. Cette étape est la dernière task du flow Prefect, qui vérifie d'abord que `gcloud` est bien trouvé.
+- **Lecture par BigQuery** : des **tables externes** pointent sur les fichiers du bucket, sans copier la donnée. L'option `hive_partition_uri_prefix` transforme les dossiers `annee=...` en colonne `annee` : une requête filtrée sur une année ne lit que son dossier (*partition pruning*), donc moins de données facturées. Les comptages BigQuery sont identiques à ceux de DuckDB.
+- **dbt sur BigQuery** : troisième cible dbt (`dbt build --target bigquery --exclude source:ml+`), qui lit les tables externes du lake et écrit ses modèles dans un dataset séparé, `analytics`, comme `RAW` / `ANALYTICS` dans Snowflake. Connexion sans fichier de clé (`gcloud auth application-default login`, `method: oauth`) et plafond de 1 Go lu par requête (`maximum_bytes_billed`). Résultat : 13 modèles, 51 tests, PASS=64, et des chiffres identiques à DuckDB (répartition des meilleures durées 3/6/20/35, mêmes cumuls incomplets).
+- **Rendre le SQL portable** : plutôt que de multiplier les `if target.type`, le SQL a été réécrit pour fonctionner sur les trois bases. `CAST(... AS DATE)` au lieu de `::DATE`, `EXTRACT(MONTH FROM ...)` au lieu de `MONTH()`, `STRING` au lieu de `VARCHAR`, et les macros multi-bases de dbt (`dbt.date_trunc`, `dbt.datediff`) là où la syntaxe diffère. BigQuery n'acceptant `RANGE BETWEEN` que sur un nombre, les cumuls glissants trient sur un numéro de mois (année × 12 + mois), ce qui garde la détection des mois manquants.
+- **Coût maîtrisé** : projet GCP dédié, bucket en `us-central1` (offre Always Free de 5 Go), alerte de budget à 1 € par mois, accès public bloqué. Le lake et les requêtes restent dans les quotas gratuits.
+
+**Des nappes qui ont de la mémoire.** Pour chaque station, on a cherché quelle durée de pluie passée explique le mieux l'écart de la nappe à sa normale. Avec des fenêtres de 3, 6 et 12 mois, 51 stations sur 64 réagissaient d'abord aux 12 derniers mois, mais 24 stations n'avaient qu'un lien faible avec la pluie (meilleure corrélation inférieure à 0,3), et leur corrélation montait encore à 12 mois. L'ajout d'une fenêtre de **24 mois** a divisé par deux ces liens faibles (de 24 à 12) : **35 stations réagissent d'abord à la pluie des deux dernières années**, 20 à celle de la dernière année, et seulement 9 à des durées de 3 ou 6 mois. Les nappes d'Île-de-France (craie, calcaires de Champigny et de Beauce) sont donc majoritairement très inertielles. Les 12 stations restantes, dont 7 au maximum de 24 mois, sont soit plus lentes encore, soit influencées par autre chose que la pluie (pompages, cours d'eau).
 
 **Une nappe inertielle.** À Mareil-le-Guyon (78), la normale mensuelle culmine en mai et atteint son minimum en décembre : la pluie d'hiver met plusieurs mois à traverser le sol avant de recharger la nappe. Ce décalage distingue les nappes inertielles des nappes réactives, et servira de variable au clustering des stations.
 
@@ -138,13 +194,15 @@ python src/extract.py            # 1. stations d'Île-de-France -> data/brut/
 python src/load.py               # 2. chargement de raw_stations
 python src/extract_chroniques.py # 3. mesures des 64 stations suivies
 python src/load.py               # 4. chargement de raw_chroniques
+python src/extract_meteo.py      # 5. météo aux coordonnées des stations suivies
+python src/load_meteo.py         # 6. chargement de raw_meteo
 ```
 
 Les étapes dépendent les unes des autres : la liste des stations suivies vient de `raw_stations`, et la date de reprise de l'incrémental vient de `raw_chroniques`. Pour reconstruire entièrement la base DuckDB depuis les fichiers bruts : `python src/init_duckdb.py`.
 
 Puis les transformations et les tests : `cd eau_dbt` puis `dbt build` (la connexion à la base se règle dans `~/.dbt/profiles.yml`, avec `path: ../data/eau_secheresse.duckdb`). Pour Snowflake : `dbt build --target snowflake`, avec une cible `snowflake` dans le même `profiles.yml` (compte, `DBT_USER`, `private_key_path`, rôle, warehouse, base `EAU_SECHERESSE`, schéma `ANALYTICS`).
 
-Cet enchaînement sera confié à un orchestrateur (Prefect) en semaine 4.
+Au quotidien, tout cet enchaînement est lancé par Prefect : `prefect server start` dans un premier terminal, puis `python flows/pipeline_quotidien.py` depuis la racine du projet dans un second. Ce script reste ouvert et déclenche le flow chaque jour à 9 h ; le bouton **Run → Quick run** de l'onglet Deployments le lance à la demande.
 
 ## Choix techniques
 
@@ -162,11 +220,19 @@ Cet enchaînement sera confié à un orchestrateur (Prefect) en semaine 4.
 ## Limites connues et prochaines étapes
 
 - Les `CREATE TABLE` sont dupliqués entre `load.py` et `init_duckdb.py` : à regrouper dans un module commun pour éviter que les deux schémas divergent.
+- Le filtre des 64 stations suivies est écrit deux fois : dans les scripts d'extraction (qui lisent le brut, avant dbt) et dans `dim_stations`. À centraliser (fichier de configuration ou seed dbt) pour qu'ils ne divergent pas.
 - La normale mensuelle est une moyenne de toutes les mesures journalières : les années les mieux mesurées pèsent davantage. L'IPS officiel part de moyennes mensuelles par année.
 - Les objets Snowflake (warehouse, base, stage, tables brutes) sont créés à la main dans une feuille SQL, à versionner dans `snowflake/setup.sql`.
-- Prochaine étape : Open-Meteo et l'orchestration Prefect.
+- La météo est celle de la maille de grille Open-Meteo qui contient la station (réanalyse sur des mailles de plusieurs kilomètres), pas une mesure sur le site même.
+- La fenêtre la plus longue est de 24 mois : une station dont la réaction est plus lente encore y est rangée aussi. Aller plus loin demanderait un historique météo antérieur à 2015, car chaque mois de fenêtre en plus retire un mois de comparaison.
+- Les normales sont calculées sur toute la durée de chaque série (jusqu'à 1892 pour une station) : une période de référence fixe, par exemple 1991-2020, rendrait les stations plus comparables entre elles.
+- Le flow Prefect tourne sur le poste local : il ne s'exécute que si l'ordinateur est allumé et que les deux terminaux (serveur Prefect et `.serve`) sont ouverts ; après un redémarrage, il faut les relancer. L'extraction repartant de la dernière date en base, un passage manqué est rattrapé au suivant.
+- Le nombre de groupes (k = 3) est fixé à la main : si la silhouette journalisée baisse nettement, il faudra relancer `clustering_choix_k.py` et revoir ce choix.
+- L'envoi vers Cloud Storage dépend de `gcloud` installé et connecté sur le poste local ; en production, on utiliserait un compte de service plutôt qu'un compte personnel.
+- Le clustering ne tourne que sur DuckDB : sur BigQuery comme sur Snowflake, `--exclude source:ml+`. Le dbt BigQuery n'est pas encore dans le flow quotidien.
+- Prochaine étape : la restitution, sans doute dans Power BI connecté à BigQuery (semaine 6).
 
 ## Sources
 
 - [Hub'Eau, API Piézométrie](https://hubeau.eaufrance.fr/page/api-piezometrie) : données ADES / BRGM, licence ouverte Etalab.
-- [Open-Meteo](https://open-meteo.com/) (à venir) : précipitations et évapotranspiration.
+- [Open-Meteo, API historique](https://open-meteo.com/en/docs/historical-weather-api) : précipitations et évapotranspiration de référence (ET₀), licence CC BY 4.0.

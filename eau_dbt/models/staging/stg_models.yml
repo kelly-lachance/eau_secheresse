@@ -10,7 +10,7 @@ models:
   - name: stg_chroniques
     data_tests: 
       - unique:
-          column_name: "code_bss || '|' || CAST(date_mesure AS VARCHAR)"
+          column_name: "code_bss || '|' || CAST(date_mesure AS STRING)"
     columns:
       - name: code_bss
         data_tests:
@@ -25,7 +25,7 @@ models:
   - name: stg_meteo
     data_tests: 
       - unique:
-          column_name: "code_bss || '|' || CAST(date_mesure AS VARCHAR)"
+          column_name: "code_bss || '|' || CAST(date_mesure AS STRING)"
     columns:
       - name: code_bss
         data_tests:

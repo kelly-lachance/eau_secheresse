@@ -3,7 +3,7 @@ models:
   - name: int_meteo_mensuelle
     data_tests: 
       - unique:
-          column_name: "code_bss || '|' || CAST(mois AS VARCHAR)"
+          column_name: "code_bss || '|' || CAST(mois AS STRING)"
     columns:
       - name: code_bss
         data_tests: 
@@ -19,7 +19,7 @@ models:
   - name: int_normales_mensuelles
     data_tests: 
       - unique:
-          column_name: "code_bss || '|' || CAST(mois AS VARCHAR)"
+          column_name: "code_bss || '|' || CAST(mois AS STRING)"
     columns:
       - name: code_bss
         data_tests: 
@@ -38,7 +38,7 @@ models:
   - name: int_meteo_cumul
     data_tests: 
       - unique:
-          column_name: "code_bss || '|' || CAST(mois AS VARCHAR)"
+          column_name: "code_bss || '|' || CAST(mois AS STRING)"
     columns:
       - name: code_bss
         data_tests: 
@@ -50,10 +50,11 @@ models:
       - name: mois
         data_tests: 
           - not_null
+          
   - name: int_meteo_anomalie
     data_tests: 
       - unique:
-          column_name: "code_bss || '|' || CAST(mois AS VARCHAR)"
+          column_name: "code_bss || '|' || CAST(mois AS STRING)"
     columns:
       - name: code_bss
         data_tests: 
