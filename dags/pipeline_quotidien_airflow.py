@@ -62,11 +62,46 @@ with DAG (
             )
     )
     
-    tache_dbt_build = BashOperator(
-        task_id="dbt_build", 
+    tache_dbt_build_ml = BashOperator(
+        task_id="dbt_build_ml", 
         bash_command=(
             f'cd "{DBT}" && '
             " dbt build --select source:ml+"
         )
     )
-    tache_extract_chroniques >> tache_load_chroniques >> tache_extract_meteo >> tache_load_meteo >> tache_dbt_build_exclude_ml >> tache_clustering >> tache_dbt_build
+
+    tache_export = BashOperator(
+        task_id="export_parquet", 
+        bash_command=(
+            f'cd "{PROJET}" && '
+            "python src/export_parquet.py"
+        )
+    )
+
+    tache_lake = BashOperator(
+        task_id="envoyer_lake", 
+        bash_command=(
+            f'cd "{PROJET}" && '
+            "gcloud storage rsync data/lake gs://eau-secheresse-99/lake --recursive --delete-unmatched-destination-objects"
+        )
+    )
+
+    tache_dbt_bigquery = BashOperator(
+        task_id="dbt_bigquery", 
+        bash_command=(
+            f'cd "{DBT}" && '
+            " dbt build --target bigquery"
+        )
+    )
+
+    (tache_extract_chroniques
+    >> tache_load_chroniques
+    >> tache_extract_meteo
+    >> tache_load_meteo
+    >> tache_dbt_build_exclude_ml
+    >> tache_clustering
+    >> tache_dbt_build_ml
+    >> tache_export
+    >> tache_lake
+    >> tache_dbt_bigquery
+    )

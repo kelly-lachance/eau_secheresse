@@ -112,5 +112,24 @@ models:
           - not_null
 
 
-
+  - name: fct_evolution_mensuelle_nappe
+    data_tests: 
+      - unique:
+          column_name: "code_bss || '|' || CAST(mois AS STRING)"
+    columns:
+      - name: code_bss
+        data_tests: 
+          - not_null
+      - name: mois
+        data_tests: 
+          - not_null
+      - name: niveau_moyen_m
+        data_tests: 
+          - not_null
+      - name: ecart_moyen_m
+        data_tests: 
+          - not_null
+      - name: nom_commune
+        data_tests: 
+          - not_null
 

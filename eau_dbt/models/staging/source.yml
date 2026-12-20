@@ -10,7 +10,7 @@ sources:
       - name: raw_meteo
         identifier: "{{ 'RAW_METEO_JSON' if target.type == 'snowflake' else ('meteo' if target.type =='bigquery' else 'raw_meteo')}}"
   - name: ml
-    schema: "{{ 'RAW' if target.type == 'snowflake' else 'main' }}"
+    schema: "{{ 'RAW' if target.type == 'snowflake' else ('eau_secheresse' if target.type =='bigquery' else 'main')}}"
     tables: 
       - name: ml_clusters_stations
         columns: 

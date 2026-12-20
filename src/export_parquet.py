@@ -37,9 +37,16 @@ con.execute("""COPY (SELECT *, YEAR(date) AS annee FROM raw_meteo)
 TO 'data/lake/meteo'
 (FORMAT parquet, PARTITION_BY (annee), OVERWRITE true);""")
 
+
+#exporte clusters au format parquet
+con.execute("""COPY (SELECT * FROM ml_clusters_stations)
+TO 'data/lake/clusters.parquet'
+(FORMAT parquet);""")
+
 verifier_export('raw_stations','data/lake/stations.parquet')
 verifier_export('raw_chroniques','data/lake/chroniques/**/*.parquet')
 verifier_export('raw_meteo','data/lake/meteo/**/*.parquet')
+verifier_export('ml_clusters_stations','data/lake/clusters.parquet')
 
 con.close()
 

@@ -58,6 +58,7 @@ def pipeline_quotidien():
     dbt_build(["--select", "source:ml+"])
     exporter_parquet()
     envoyer_lake()
+    dbt_build(["--target","bigquery"])
 
 
 if __name__ == "__main__":
