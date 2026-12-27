@@ -1,6 +1,8 @@
 import duckdb
 import logging
 import glob
+
+
 logging.basicConfig(
      filename="logs/pipeline.log",
      level=logging.INFO,

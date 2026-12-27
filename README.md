@@ -190,7 +190,7 @@ Le même projet dbt s'exécute aussi dans **Snowflake**, l'entrepôt de données
 - **Rendre le SQL portable** : plutôt que de multiplier les `if target.type`, le SQL a été réécrit pour fonctionner sur les trois bases. `CAST(... AS DATE)` au lieu de `::DATE`, `EXTRACT(MONTH FROM ...)` au lieu de `MONTH()`, `STRING` au lieu de `VARCHAR`, et les macros multi-bases de dbt (`dbt.date_trunc`, `dbt.datediff`) là où la syntaxe diffère. BigQuery n'acceptant `RANGE BETWEEN` que sur un nombre, les cumuls glissants trient sur un numéro de mois (année × 12 + mois), ce qui garde la détection des mois manquants.
 - **Coût maîtrisé** : projet GCP dédié, bucket en `us-central1` (offre Always Free de 5 Go), alerte de budget à 1 € par mois, accès public bloqué. Le lake et les requêtes restent dans les quotas gratuits.
 
-### Restitution Power BI (`powerbi/eau_secheresse.pbix`)
+### Restitution Power BI (`powerbi/PBI_eau_secheresse.pbix`)
 Power BI Desktop lit les marts du dataset `analytics` de BigQuery en mode **Import** : les données sont copiées dans le rapport, qui reste fluide et ne relance pas de requête facturée à chaque clic. Les tables forment une étoile autour de `dim_stations` (relations 1 → plusieurs, filtrage dans un seul sens). Les visuels viennent d'une **maquette faite avant l'outil** : une question métier, puis le mart qui y répond, puis le visuel.
 
 - **Page 1, état actuel** : carte des 64 stations colorée par `classe_etat` (sous la normale, proche, au-dessus, muette), indicateurs clés et répartition. Les classes sont calculées dans dbt (`etat_actuel_nappes`, à partir de l'écart standardisé, seuils à ±1), avec une colonne `ordre_classe` pour le tri et des tests `accepted_values`. La date de dernière mesure est une mesure DAX (`MAX`), pour que l'agrégation soit explicite.
@@ -227,7 +227,7 @@ Puis les transformations et les tests : `cd eau_dbt` puis `dbt build` (la connex
 
 Au quotidien, tout cet enchaînement est lancé par Prefect : `prefect server start` dans un premier terminal, puis `python flows/pipeline_quotidien.py` depuis la racine du projet dans un second. Ce script reste ouvert et déclenche le flow chaque jour à 9 h. Pour le lancer à la demande : `prefect deployment run "pipeline-quotidien/pipeline-quotidien"` dans un troisième terminal.
 
-Le dashboard s'ouvre avec Power BI Desktop (`powerbi/eau_secheresse.pbix`) ; **Accueil → Actualiser** recharge les marts depuis BigQuery (connexion avec un compte Google ayant accès au projet).
+Le dashboard s'ouvre avec Power BI Desktop (`powerbi/PBI_eau_secheresse.pbix`) ; **Accueil → Actualiser** recharge les marts depuis BigQuery (connexion avec un compte Google ayant accès au projet).
 
 ## Choix techniques
 
