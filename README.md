@@ -1,6 +1,6 @@
 # Eau & sécheresse : suivi des nappes phréatiques d'Île-de-France
 
-Pipeline de données **ELT** qui collecte chaque jour le niveau des nappes phréatiques franciliennes depuis l'API publique **Hub'Eau**. Il les historise dans une base locale **DuckDB**, les transforme avec **dbt** en indicateurs de sécheresse, et le même projet dbt tourne aussi dans l'entrepôt cloud **Snowflake**. Chaque jour, les tables brutes sont aussi exportées en **Parquet** dans un data lake **Google Cloud Storage**, lisible depuis **BigQuery**, où le même projet dbt tourne aussi. Un dashboard viendra ensuite.
+Pipeline de données **ELT** qui collecte chaque jour le niveau des nappes phréatiques franciliennes depuis l'API publique **Hub'Eau**. Il les historise dans une base locale **DuckDB**, les transforme avec **dbt** en indicateurs de sécheresse, et le même projet dbt tourne aussi dans l'entrepôt cloud **Snowflake**. Chaque jour, les tables brutes sont aussi exportées en **Parquet** dans un data lake **Google Cloud Storage**, lisible depuis **BigQuery**, où le même projet dbt tourne aussi. Un dashboard **Power BI**, branché sur les marts BigQuery, montre l'état des nappes, leurs profils de réaction à la pluie et l'histoire de chaque station.
 
 > Projet personnel de data engineering, construit pas à pas. Ingénieure agronome de formation, j'ai choisi un sujet où la donnée sert directement un enjeu agricole et environnemental : la disponibilité de l'eau souterraine.
 
@@ -18,8 +18,10 @@ API Hub'Eau (piézométrie) ─┐
 API Open-Meteo (pluie)  ───┘          │                       │
                                       │              dbt : staging -> marts + tests
                     orchestration Prefect (quotidienne)       │   (DuckDB local + Snowflake)
-                         │                    dashboard (Power BI ou Streamlit)
+                         │
                          └─> export Parquet ─> Cloud Storage (data lake) ─> BigQuery (tables externes)
+                                                                              │  dbt (marts)
+                                                                              └─> Power BI
 ```
 
 Principe **ELT** : on stocke d'abord la donnée **brute**, telle que l'API la renvoie (fichiers JSON puis tables `raw_*`), et on ne la transforme qu'ensuite. Si une règle de calcul change, il suffit de rejouer la transformation sans réinterroger l'API.
@@ -33,7 +35,8 @@ Principe **ELT** : on stocke d'abord la donnée **brute**, telle que l'API la re
 | 3. Transformations dbt (staging, faits/dimensions, tests), cible Snowflake | ✅ terminé (01/12/2026) |
 | 4. Croisement avec la météo (Open-Meteo), orchestration Prefect, clustering KMeans | ✅ terminé (17/12/2026) |
 | 5. Cloud : data lake sur GCP (Cloud Storage, Parquet), dbt sur BigQuery | ✅ terminé (20/12/2026) |
-| 6. Restitution (Power BI ou Streamlit) et finalisation | ⏳ à venir |
+| 6. Restitution Power BI sur BigQuery | ✅ terminé (26/12/2026) |
+| 7. Finalisation : nettoyage du code, pitch | ⏳ en cours |
 
 ## Les données en chiffres (au 28/11/2026)
 
@@ -118,6 +121,7 @@ raw_meteo ─> stg_meteo ─> int_meteo_mensuelle ─> int_meteo_cumul          
 ### Orchestration (`flows/pipeline_quotidien.py`)
 - Un flow **Prefect** enchaîne dix étapes quotidiennes, chacune dans sa propre task : extraction des chroniques, chargement, extraction météo, chargement météo, `dbt build --exclude source:ml+`, clustering, `dbt build --select source:ml+`, export Parquet, envoi du lake vers Cloud Storage (`gcloud storage rsync`), puis `dbt build --target bigquery` pour reconstruire les marts dans BigQuery à partir du lake à jour (environ 5 minutes en tout). Le clustering lit un mart dbt et dbt relit son résultat : on construit donc d'abord tout ce qui ne dépend pas du clustering, on relance le modèle, puis on reconstruit ce qui en dépend. Une même task `dbt_build` reçoit ses options en argument. Chaque task lance le script correspondant avec `subprocess.run(..., check=True)` : si un script s'arrête en erreur, la task échoue et les étapes suivantes ne sont pas exécutées.
 - **Deux niveaux de relance** : `appeler_api` relance trois fois à 15 s d'intervalle (micro-coupures), et Prefect relance les tasks d'extraction deux fois à 10 min d'intervalle (pannes plus longues de l'API).
+- **Une task ne doit jamais bloquer** : le 23/12, le `dbt build` sur BigQuery est resté figé sept heures (probablement une mise en veille du poste en pleine requête) avant d'échouer. Cet appel a désormais un délai maximal de 10 minutes et deux relances espacées d'une minute. Comme la task `dbt_build` sert trois fois dans le flow, ces options ne s'appliquent qu'à l'appel BigQuery, via `dbt_build.with_options(timeout_seconds=600, retries=2, retry_delay_seconds=60)`. Le DAG Airflow a le même garde-fou (`execution_timeout`, `retries`, `retry_delay`).
 - **Planification** : le flow est servi par `.serve()` avec un déploiement `pipeline-quotidien` planifié par `Cron("0 9 * * *", timezone="Europe/Paris")`, soit tous les jours à 9 h, heure de Paris (Prefect raisonne en UTC par défaut). Le chemin de `dbt` est construit à partir de `sys.executable` pour toujours utiliser celui de l'environnement virtuel.
 - **Version Airflow** (`dags/pipeline_quotidien_airflow.py`) : le même pipeline écrit en DAG Airflow, avec des `BashOperator` enchaînés par `>>`, des relances sur les deux extractions, un fuseau donné par la `start_date` (`pendulum`) et `catchup=False`, puisque l'extraction incrémentale rattrape déjà les jours manqués. Ce DAG n'est pas exécuté (Airflow demande Linux, via WSL ou Docker) : il sert à comparer les deux orchestrateurs.
 - Le serveur Prefect local (`prefect server start`) conserve l'historique de chaque exécution : état, durée et logs de chaque étape. Un passage complet prend une dizaine de minutes, dont plus de la moitié pour les 64 appels à Hub'Eau.
@@ -159,6 +163,12 @@ Le groupe « peu liées à la pluie » contient **exactement les 12 stations** q
 
 **Un modèle qui tourne, des tests qui passent, un résultat faux.** Le lendemain du premier clustering, le passage automatique de 9 h a ajouté une journée de données. Les corrélations ont bougé de quelques millièmes, et KMeans a échangé les numéros des groupes 0 et 2, malgré un `random_state` fixé. Les noms étaient associés aux numéros par un dictionnaire écrit à la main : les 27 nappes inertielles auraient été étiquetées « réactives », sans qu'aucun test dbt ne le voie, puisque les valeurs restaient dans la liste autorisée. Le nommage se fait désormais d'après le profil de chaque groupe, et des garde-fous vérifient que ces profils ont toujours le sens attendu.
 
+**L'état des nappes au 26/12/2026.** Sur les 64 stations, 32 sont proches de leur normale, 9 au-dessus et 7 en dessous. Surtout, **16 stations sont muettes** (plus de 30 jours sans mesure), soit une sur quatre, et presque toutes en Seine-et-Marne : l'indicateur de fraîcheur prévu dès la semaine 1 est donc indispensable au dashboard.
+
+**La signature des profils, et une piste géographique.** Le graphique « signature » retrouve les moyennes du clustering : les réactives culminent à 12 mois, les inertielles montent jusqu'à 24 mois, les peu liées restent négatives mais remontent à 24 mois. Sur la carte, ces nappes peu liées se regroupent au **sud-ouest de la région**, vers la Beauce et ses calcaires. Deux hypothèses, à vérifier : une nappe très profonde, qui réagirait à une pluie de plus de 24 mois, et/ou l'effet des pompages d'irrigation. Croiser chaque station avec son aquifère (référentiel BDLISA) permettrait de trancher.
+
+**Une nappe inertielle, en image.** À Bois-d'Arcy (78), l'écart de la nappe est lisse et ignore les variations de la pluie sur 12 mois. Il ne suit que les grandes périodes, avec retard : après les pluies de 2024, il culmine en 2025 ; en 2026, la pluie cumulée sur 24 mois s'effondre, mais la nappe ne baisse que lentement. Une nappe de ce type réagit à la sécheresse des deux dernières années plutôt qu'à celle de l'année en cours : sa baisse a de bonnes chances de se poursuivre.
+
 **Pourquoi standardiser l'écart.** Au 29/11/2026, la nappe la plus basse en mètres est celle de Penchard (77), à 2,84 m sous sa normale de novembre. Mais cette nappe varie habituellement de plusieurs mètres : rapporté à sa variabilité, cet écart est banal, et elle sort du classement standardisé. À l'inverse, à Montchauvet (78), un écart de 13 cm seulement représente 1,8 écart-type, car la nappe y est très stable. Un écart en mètres ne se compare donc pas d'une station à l'autre, alors qu'un écart standardisé si.
 
 ### Seconde cible : Snowflake
@@ -179,6 +189,18 @@ Le même projet dbt s'exécute aussi dans **Snowflake**, l'entrepôt de données
 - **dbt sur BigQuery** : troisième cible dbt (`dbt build --target bigquery --exclude source:ml+`), qui lit les tables externes du lake et écrit ses modèles dans un dataset séparé, `analytics`, comme `RAW` / `ANALYTICS` dans Snowflake. Connexion sans fichier de clé (`gcloud auth application-default login`, `method: oauth`) et plafond de 1 Go lu par requête (`maximum_bytes_billed`). Résultat : 13 modèles, 51 tests, PASS=64, et des chiffres identiques à DuckDB (répartition des meilleures durées 3/6/20/35, mêmes cumuls incomplets).
 - **Rendre le SQL portable** : plutôt que de multiplier les `if target.type`, le SQL a été réécrit pour fonctionner sur les trois bases. `CAST(... AS DATE)` au lieu de `::DATE`, `EXTRACT(MONTH FROM ...)` au lieu de `MONTH()`, `STRING` au lieu de `VARCHAR`, et les macros multi-bases de dbt (`dbt.date_trunc`, `dbt.datediff`) là où la syntaxe diffère. BigQuery n'acceptant `RANGE BETWEEN` que sur un nombre, les cumuls glissants trient sur un numéro de mois (année × 12 + mois), ce qui garde la détection des mois manquants.
 - **Coût maîtrisé** : projet GCP dédié, bucket en `us-central1` (offre Always Free de 5 Go), alerte de budget à 1 € par mois, accès public bloqué. Le lake et les requêtes restent dans les quotas gratuits.
+
+### Restitution Power BI (`powerbi/eau_secheresse.pbix`)
+Power BI Desktop lit les marts du dataset `analytics` de BigQuery en mode **Import** : les données sont copiées dans le rapport, qui reste fluide et ne relance pas de requête facturée à chaque clic. Les tables forment une étoile autour de `dim_stations` (relations 1 → plusieurs, filtrage dans un seul sens). Les visuels viennent d'une **maquette faite avant l'outil** : une question métier, puis le mart qui y répond, puis le visuel.
+
+- **Page 1, état actuel** : carte des 64 stations colorée par `classe_etat` (sous la normale, proche, au-dessus, muette), indicateurs clés et répartition. Les classes sont calculées dans dbt (`etat_actuel_nappes`, à partir de l'écart standardisé, seuils à ±1), avec une colonne `ordre_classe` pour le tri et des tests `accepted_values`. La date de dernière mesure est une mesure DAX (`MAX`), pour que l'agrégation soit explicite.
+- **Page 2, profils des nappes** : carte et répartition des trois profils du clustering, et un graphique « signature » : la corrélation moyenne nappe-pluie selon la durée de pluie (3, 6, 12, 24 mois), par profil. Il vient d'un mart dédié, `fct_correlation_par_duree`, qui passe les quatre colonnes de corrélation en lignes par `UNION ALL` (256 lignes), plutôt que par Power Query, pour que la transformation reste versionnée et testée dans dbt.
+- **Page 3, une nappe et sa pluie** : pour la station choisie, l'écart de la nappe à sa normale face à la pluie efficace cumulée sur 12 et 24 mois (deux axes), avec son profil et la durée de pluie qui l'explique le mieux. Le mois en cours, incomplet, est écarté grâce au nombre de jours de météo.
+- **Lisibilité** : palette divergente orange / bleu accessible aux daltoniens pour l'état, couleurs propres aux profils, marqueurs de formes différentes, nappe en couleur et pluies en gris sur la page 3.
+
+![Page 1 : état actuel des nappes](docs/pbi_1_etat_actuel.png)
+![Page 2 : profils des nappes](docs/pbi_2_profils.png)
+![Page 3 : une nappe et sa pluie](docs/pbi_3_nappe_pluie.png)
 
 **Des nappes qui ont de la mémoire.** Pour chaque station, on a cherché quelle durée de pluie passée explique le mieux l'écart de la nappe à sa normale. Avec des fenêtres de 3, 6 et 12 mois, 51 stations sur 64 réagissaient d'abord aux 12 derniers mois, mais 24 stations n'avaient qu'un lien faible avec la pluie (meilleure corrélation inférieure à 0,3), et leur corrélation montait encore à 12 mois. L'ajout d'une fenêtre de **24 mois** a divisé par deux ces liens faibles (de 24 à 12) : **35 stations réagissent d'abord à la pluie des deux dernières années**, 20 à celle de la dernière année, et seulement 9 à des durées de 3 ou 6 mois. Les nappes d'Île-de-France (craie, calcaires de Champigny et de Beauce) sont donc majoritairement très inertielles. Les 12 stations restantes, dont 7 au maximum de 24 mois, sont soit plus lentes encore, soit influencées par autre chose que la pluie (pompages, cours d'eau).
 
@@ -203,7 +225,9 @@ Les étapes dépendent les unes des autres : la liste des stations suivies vient
 
 Puis les transformations et les tests : `cd eau_dbt` puis `dbt build` (la connexion à la base se règle dans `~/.dbt/profiles.yml`, avec `path: ../data/eau_secheresse.duckdb`). Pour Snowflake : `dbt build --target snowflake`, avec une cible `snowflake` dans le même `profiles.yml` (compte, `DBT_USER`, `private_key_path`, rôle, warehouse, base `EAU_SECHERESSE`, schéma `ANALYTICS`).
 
-Au quotidien, tout cet enchaînement est lancé par Prefect : `prefect server start` dans un premier terminal, puis `python flows/pipeline_quotidien.py` depuis la racine du projet dans un second. Ce script reste ouvert et déclenche le flow chaque jour à 9 h ; le bouton **Run → Quick run** de l'onglet Deployments le lance à la demande.
+Au quotidien, tout cet enchaînement est lancé par Prefect : `prefect server start` dans un premier terminal, puis `python flows/pipeline_quotidien.py` depuis la racine du projet dans un second. Ce script reste ouvert et déclenche le flow chaque jour à 9 h. Pour le lancer à la demande : `prefect deployment run "pipeline-quotidien/pipeline-quotidien"` dans un troisième terminal.
+
+Le dashboard s'ouvre avec Power BI Desktop (`powerbi/eau_secheresse.pbix`) ; **Accueil → Actualiser** recharge les marts depuis BigQuery (connexion avec un compte Google ayant accès au projet).
 
 ## Choix techniques
 
@@ -217,6 +241,9 @@ Au quotidien, tout cet enchaînement est lancé par Prefect : `prefect server st
 | DuckDB en local, Snowflake comme seconde cible dbt | Découvrir un entrepôt cloud tout en gardant un projet qui fonctionne gratuitement en local |
 | Brut en `VARIANT` dans Snowflake, nettoyage dans dbt | Charger sans dépendre du format du JSON ; le typage et le dédoublonnage sont versionnés et testés comme le reste des transformations |
 | Utilisateur de service + paire de clés pour dbt | Pas de mot de passe à stocker ; c'est la méthode recommandée par Snowflake pour les connexions automatisées |
+| SQL portable plutôt que des branches par base | Un seul code pour DuckDB, Snowflake et BigQuery ; les différences de syntaxe passent par les macros multi-bases de dbt |
+| Power BI en mode Import sur les marts BigQuery | Rapport fluide, pas de requête facturée à chaque clic ; les données sont rafraîchies une fois par jour, comme le pipeline |
+| Transformations du dashboard dans dbt, pas dans Power Query | Classes d'état, ordre de tri, passage des colonnes en lignes : tout reste versionné, testé et réutilisable par un autre outil |
 
 ## Limites connues et prochaines étapes
 
@@ -231,7 +258,8 @@ Au quotidien, tout cet enchaînement est lancé par Prefect : `prefect server st
 - Le nombre de groupes (k = 3) est fixé à la main : si la silhouette journalisée baisse nettement, il faudra relancer `clustering_choix_k.py` et revoir ce choix.
 - L'envoi vers Cloud Storage dépend de `gcloud` installé et connecté sur le poste local ; en production, on utiliserait un compte de service plutôt qu'un compte personnel.
 - Le clustering est calculé dans DuckDB ; BigQuery le lit via le lake (`clusters.parquet`, table externe `ml_clusters_stations`). Snowflake, lui, l'ignore (`--exclude source:ml+`).
-- Prochaine étape : la restitution, sans doute dans Power BI connecté à BigQuery (semaine 6).
+- Le rapport Power BI est actualisé à la main depuis Power BI Desktop : une publication sur le service Power BI permettrait une actualisation planifiée après le pipeline.
+- Pistes : croiser les stations avec leur aquifère (BDLISA) pour expliquer les nappes peu liées à la pluie ; une version Streamlit du dashboard ; la qualité des eaux (nitrates) via Hub'Eau.
 
 ## Sources
 
