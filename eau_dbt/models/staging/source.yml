@@ -7,6 +7,10 @@ sources:
         identifier: "{{ 'RAW_STATIONS_JSON' if target.type == 'snowflake' else ('stations' if target.type =='bigquery' else 'raw_stations')}}"
       - name: raw_chroniques
         identifier: "{{ 'RAW_CHRONIQUES_JSON' if target.type == 'snowflake' else ('chroniques' if target.type =='bigquery' else 'raw_chroniques')}}"
+        loaded_at_field: "CAST(date_mesure AS TIMESTAMP)"
+        freshness: 
+          warn_after: {count: 7, period: day}
+          error_after: {count: 14, period: day}
       - name: raw_meteo
         identifier: "{{ 'RAW_METEO_JSON' if target.type == 'snowflake' else ('meteo' if target.type =='bigquery' else 'raw_meteo')}}"
   - name: ml
