@@ -24,14 +24,12 @@ modele = KMeans(n_clusters=3, random_state=42, n_init=10)
 modele.fit(X)
 
 df["cluster"] = modele.labels_
-print("Nombre de station")
-print(df["cluster"].value_counts())
-print(" ")
-print("Moyenne des clusters")
+logging.info("Nombre de station")
+logging.info(f"Nombre de station : {df["cluster"].value_counts()}")
 moyennes_clusters = df.groupby("cluster")[X.columns].mean()
 moyennes_clusters["moyenne"] = moyennes_clusters.mean(axis = 1)
-print(moyennes_clusters)
-print(pd.crosstab(df["cluster"], df["meilleure_duree"]))
+logging.info(f"Moyenne des clusters : {moyennes_clusters}")
+logging.info(f"Meilleure duree par cluster : {pd.crosstab(df["cluster"], df["meilleure_duree"])}")
 
 # Logique de nommage dynamique
 noms = {}
