@@ -36,7 +36,7 @@ Principe **ELT** : on stocke d'abord la donnée **brute**, telle que l'API la re
 | 4. Croisement avec la météo (Open-Meteo), orchestration Prefect, clustering KMeans | ✅ terminé (17/12/2026) |
 | 5. Cloud : data lake sur GCP (Cloud Storage, Parquet), dbt sur BigQuery | ✅ terminé (20/12/2026) |
 | 6. Restitution Power BI sur BigQuery | ✅ terminé (26/12/2026) |
-| 7. Finalisation : nettoyage du code, pitch | ⏳ en cours |
+| 7. Finalisation : nettoyage du code, vérification des 3 cibles dbt | ✅ terminé (27/12/2026) |
 
 ## Les données en chiffres (au 28/11/2026)
 
@@ -179,6 +179,7 @@ Le même projet dbt s'exécute aussi dans **Snowflake**, l'entrepôt de données
 - **La météo aussi** : Open-Meteo renvoie une ligne par station et par fichier, avec les dates et les valeurs rangées dans des listes parallèles. Côté Snowflake, `LATERAL FLATTEN` déplie la liste des dates et sa position (`index`) sert à lire la pluie et l'ET₀ du même jour (`v:daily.precipitation_sum[f.index]`). Le même `QUALIFY` retire le jour de chevauchement entre deux fichiers : 278 592 lignes brutes, 278 528 après dédoublonnage, comme dans DuckDB.
 - **Écrire du SQL portable** : `INTERVAL 2 MONTH` est accepté par DuckDB mais refusé par Snowflake ; la forme `INTERVAL '2 months'` fonctionne sur les deux et évite une branche par base.
 - **Résultat vérifié** : `dbt build --target snowflake` passe en entier (13 modèles, 51 tests, le 14/12/2026), et les deux cibles donnent les mêmes chiffres (635 236 mesures, 64 stations, mêmes écarts à la normale).
+- **Toujours compatible après le passage à BigQuery** : le 27/12/2026, après la réécriture du SQL en version portable, `dbt build --target snowflake --exclude source:ml+` passe encore en entier (14 modèles, 59 tests, PASS=73 en 44 s). Le brut de Snowflake n'est plus rechargé depuis mi-décembre (essai gratuit de 30 jours) : ses chiffres s'arrêtent à cette date, la cible quotidienne étant BigQuery.
 - **Sécurité** : dbt se connecte avec un utilisateur technique dédié (`DBT_USER`, type `SERVICE`) authentifié par **paire de clés RSA** ; ni mot de passe ni clé dans le dépôt. Les objets appartiennent au rôle `SYSADMIN`, pas au super-administrateur.
 
 ### Data lake sur GCP (`src/export_parquet.py`)
