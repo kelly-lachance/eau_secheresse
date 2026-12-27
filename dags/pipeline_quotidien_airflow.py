@@ -91,7 +91,10 @@ with DAG (
         bash_command=(
             f'cd "{DBT}" && '
             " dbt build --target bigquery"
-        )
+        ),
+        execution_timeout=timedelta(minutes=10),
+        retries=2, 
+        retry_delay=timedelta(minutes=1)
     )
 
     (tache_extract_chroniques

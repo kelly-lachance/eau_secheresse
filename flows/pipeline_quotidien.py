@@ -58,7 +58,7 @@ def pipeline_quotidien():
     dbt_build(["--select", "source:ml+"])
     exporter_parquet()
     envoyer_lake()
-    dbt_build(["--target","bigquery"])
+    dbt_build.with_options(timeout_seconds=600, retry_delay_seconds= 60, retries=2)(["--target","bigquery"])
 
 
 if __name__ == "__main__":
