@@ -26,7 +26,7 @@ WHEN l.ecart_standardise IS NULL THEN 5
 WHEN l.ecart_standardise < -1 THEN 1
 WHEN l.ecart_standardise > 1 THEN 3
 ELSE 2 END AS ordre_classe
-FROM {{ref('dim_stations')}} AS d
+FROM {{ref('dim_station')}} AS d
 JOIN ligne AS l
 ON l.code_bss = d.code_bss
 
