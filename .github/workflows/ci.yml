@@ -1,0 +1,14 @@
+name: CI dbt
+on:
+  pull_request:          # quand le lancer
+jobs:
+  dbt_ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4          # récupère ton code
+      - uses: actions/setup-python@v5      # installe Python
+        with:
+          python-version: "3.12"
+      - run: pip install dbt-duckdb==1.11.1
+      - run: dbt parse --profiles-dir ../ci/
+        working-directory: eau_dbt
