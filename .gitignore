@@ -1,7 +1,9 @@
 .env
 data/
+data/lake/
 logs/
 __pycache__/
 .venv/
 .ipynb_checkpoints/
 src/test.py
+ci/*.duckdb
