@@ -37,6 +37,7 @@ Principe **ELT** : on stocke d'abord la donnée **brute**, telle que l'API la re
 | 5. Cloud : data lake sur GCP (Cloud Storage, Parquet), dbt sur BigQuery | ✅ terminé (20/12/2026) |
 | 6. Restitution Power BI sur BigQuery | ✅ terminé (26/12/2026) |
 | 7. Finalisation : nettoyage du code, vérification des 3 cibles dbt | ✅ terminé (27/12/2026) |
+| 8. Travail en équipe : branches + pull requests, fraîcheur des sources, intégration continue (GitHub Actions) | ✅ terminé (28/12/2026) |
 
 ## Les données en chiffres (au 28/11/2026)
 
@@ -117,6 +118,16 @@ raw_meteo ─> stg_meteo ─> int_meteo_mensuelle ─> int_meteo_cumul          
 - **`fct_correlation_pluie_nappe`** : une ligne par station, avec la corrélation entre l'écart mensuel de la nappe à sa normale (`fct_niveaux_mensuels`) et l'anomalie de pluie efficace sur chaque durée (`CORR`), la meilleure corrélation (`GREATEST`) et la durée correspondante. C'est la base du futur clustering des stations.
 - **`etat_actuel_nappes`** : une ligne par station avec sa dernière mesure, son écart à la normale, l'ancienneté de la mesure et un statut (`à jour` / `muette` au-delà de 30 jours). C'est la table que lira le dashboard.
 - **Tests** : unicité du grain de chaque modèle (station, couple station + date ou station + mois), valeurs non nulles, intégrité entre faits et dimension (`relationships`), valeurs autorisées (`accepted_values`). Au 13/12/2026 : 13 modèles et 51 tests, tous au vert. `dbt build` construit et teste chaque modèle dans l'ordre, et ne reconstruit pas ce qui dépend d'un modèle en échec.
+
+### Intégration continue (`.github/workflows/ci.yml`)
+Chaque modification passe par une branche et une pull request. À chaque pull request, GitHub Actions vérifie automatiquement le projet sur une machine neuve, avant toute relecture :
+- installation des dépendances exactes (`pip install -r requirements.txt`, versions figées, dont `dbt-core`) ;
+- création d'une base DuckDB **vide mais avec la structure des tables brutes** (`ci/init_ci.py`) et d'une connexion dbt jetable sans aucun secret (`ci/profiles.yml`) ;
+- `dbt build` : tous les modèles sont compilés et exécutés, et les tests tournent (PASS=92 au 28/12/2026).
+
+Une erreur de code (SQL cassé, colonne renommée, `ref()` vers un modèle inexistant) fait passer la pull request au rouge avant qu'elle n'atteigne `main` ; testé volontairement avec un `ref('dim_station')` erroné. Sur des tables vides, les tests de données passent toujours : ce sont les tests du run quotidien et le contrôle de fraîcheur qui surveillent les données.
+
+**Fraîcheur des sources** : `dbt source freshness` avertit si la dernière mesure de `raw_chroniques` a plus de 7 jours, et passe en erreur au-delà de 14 jours. Les seuils ont été calibrés après une vraie alerte : fin décembre 2026, Hub'Eau n'a rien publié pendant les fêtes alors que le pipeline tournait normalement.
 
 ### Orchestration (`flows/pipeline_quotidien.py`)
 - Un flow **Prefect** enchaîne dix étapes quotidiennes, chacune dans sa propre task : extraction des chroniques, chargement, extraction météo, chargement météo, `dbt build --exclude source:ml+`, clustering, `dbt build --select source:ml+`, export Parquet, envoi du lake vers Cloud Storage (`gcloud storage rsync`), puis `dbt build --target bigquery` pour reconstruire les marts dans BigQuery à partir du lake à jour (environ 5 minutes en tout). Le clustering lit un mart dbt et dbt relit son résultat : on construit donc d'abord tout ce qui ne dépend pas du clustering, on relance le modèle, puis on reconstruit ce qui en dépend. Une même task `dbt_build` reçoit ses options en argument. Chaque task lance le script correspondant avec `subprocess.run(..., check=True)` : si un script s'arrête en erreur, la task échoue et les étapes suivantes ne sont pas exécutées.
@@ -244,6 +255,7 @@ Le dashboard s'ouvre avec Power BI Desktop (`powerbi/PBI_eau_secheresse.pbix`) ;
 | Utilisateur de service + paire de clés pour dbt | Pas de mot de passe à stocker ; c'est la méthode recommandée par Snowflake pour les connexions automatisées |
 | SQL portable plutôt que des branches par base | Un seul code pour DuckDB, Snowflake et BigQuery ; les différences de syntaxe passent par les macros multi-bases de dbt |
 | Power BI en mode Import sur les marts BigQuery | Rapport fluide, pas de requête facturée à chaque clic ; les données sont rafraîchies une fois par jour, comme le pipeline |
+| CI sur une base DuckDB vide plutôt que sur BigQuery | Gratuit, rapide (environ 1 min) et sans aucun secret dans GitHub ; vérifie le code, les données restant vérifiées par le run quotidien |
 | Transformations du dashboard dans dbt, pas dans Power Query | Classes d'état, ordre de tri, passage des colonnes en lignes : tout reste versionné, testé et réutilisable par un autre outil |
 
 ## Limites connues et prochaines étapes
