@@ -10,5 +10,6 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
-      - run: dbt parse --profiles-dir ../ci/
+      - run: python ci/init_ci.py
+      - run: dbt build --profiles-dir ../ci/
         working-directory: eau_dbt
