@@ -1,0 +1,7 @@
+snapshots:
+  - name: snap_etat_nappes
+    relation: ref('etat_actuel_nappes')
+    config:
+      unique_key: code_bss
+      strategy: check
+      check_cols: [classe_etat]
