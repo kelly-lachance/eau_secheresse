@@ -1,7 +1,7 @@
 {{config(
     materialized='incremental', 
     unique_key=['code_bss', 'date_mesure'],
-    partition_by={'field': 'date_mesure', 'data_type': 'date', 'granularity': 'month'},
+    partition_by=({'field': 'date_mesure', 'data_type': 'date', 'granularity': 'month'} if target.type =='bigquery' else none),
     cluster_by=['code_bss']
     )}}
 
